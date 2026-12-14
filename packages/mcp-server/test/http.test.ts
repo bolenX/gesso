@@ -225,3 +225,75 @@ describe("hosted uploads when a workspace is full", () => {
     expect(await res.text()).toMatch(/holds 2 MB and the limit is 1 MB/);
   });
 });
+
+describe("exported PSDs on a hosted server", () => {
+  let base: string;
+  let root: string;
+  let close: () => Promise<void>;
+
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), "gesso-psd-"));
+    const started = await startHttp({ port: 0, host: "127.0.0.1", baseDir: root, hosted: true });
+    base = started.url;
+    close = started.close;
+  });
+  afterAll(() => close());
+
+  const newWorkspace = async () => {
+    const res = await fetch(`${base}/new`, { redirect: "manual" });
+    return res.headers.get("location")!.replace("/w/", "");
+  };
+
+  it("reminds the user with every PSD export that it will be removed in 24 hours", async () => {
+    const key = await newWorkspace();
+    const client = new Client({ name: "test", version: "0.0.0" });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp/${key}`)));
+    expect(client.getInstructions()).toMatch(/deletes exported PSDs 24 hours after export/);
+    const doc = { id: "poster", revision: 0, assets: {}, artboards: [{ id: "a", name: "A", frame: { x: 0, y: 0, w: 40, h: 30 }, background: "#FFFFFF", layers: [] }] };
+    expect((await client.callTool({ name: "canvas_create", arguments: { doc } })).isError).toBeFalsy();
+
+    for (let i = 0; i < 2; i++) {
+      const psd = await client.callTool({ name: "canvas_export", arguments: { doc: "poster", outDir: "exports", format: "psd" } });
+      expect((JSON.parse(textOf(psd)) as { reminder: string }).reminder).toMatch(/^Tell the user: Download your PSD now: it will be removed from this server in 24 hours \(around \d{4}-\d\d-\d\d \d\d:\d\d UTC\)/);
+      const card = (psd.structuredContent as { gesso: { notes?: string[] } }).gesso;
+      expect(card.notes).toEqual([expect.stringMatching(/removed from this server in 24 hours/)]);
+    }
+    // No PSD, no reminder.
+    const png = await client.callTool({ name: "canvas_export", arguments: { doc: "poster", outDir: "exports", format: "png" } });
+    expect(JSON.parse(textOf(png))).not.toHaveProperty("reminder");
+    expect((png.structuredContent as { gesso: { notes?: string[] } }).gesso.notes).toBeUndefined();
+    await client.close();
+  });
+
+  it("removes PSDs past 24 hours and keeps fonts, uploads and newer files", async () => {
+    const key = await newWorkspace();
+    const dir = join(root, "workspaces", key);
+    const files = ["exports/old.psd", "exports/nested/Old.PSD", "exports/new.psd", "exports/old.png", "uploads/source.psd", "uploads/font.ttf", "assets/layer.psd", "assets/brand.otf"];
+    const old = new Date(Date.now() - 25 * 3_600_000);
+    for (const file of files) {
+      await mkdir(join(dir, file, ".."), { recursive: true });
+      await writeFile(join(dir, file), "x");
+      if (file !== "exports/new.psd") await utimes(join(dir, file), old, old);
+    }
+    const list = async (folder: string) => (await readdir(join(dir, folder), { recursive: true })).map(String).sort();
+
+    // Turned off, nothing goes.
+    await (await startHttp({ port: 0, host: "127.0.0.1", baseDir: root, hosted: true, psdHours: 0 })).close();
+    expect(await list("exports")).toContain("old.psd");
+
+    // On (the default), the sweep at start removes only the old exported PSDs.
+    const restarted = await startHttp({ port: 0, host: "127.0.0.1", baseDir: root, hosted: true });
+    try {
+      expect(await list("exports")).toEqual(["nested", "new.psd", "old.png"]);
+      expect(await list("uploads")).toEqual(["font.ttf", "source.psd"]);
+      expect(await list("assets")).toEqual(["brand.otf", "layer.psd"]);
+      // A link to a removed PSD says why, instead of a bare 404.
+      const gone = await fetch(`${restarted.url}/files/${key}/exports/old.psd`);
+      expect(gone.status).toBe(404);
+      expect(await gone.text()).toMatch(/keeps exported PSDs for 24 hours, so this one has been removed/);
+      expect((await fetch(`${restarted.url}/files/${key}/exports/new.psd`)).status).toBe(200);
+    } finally {
+      await restarted.close();
+    }
+  });
+});

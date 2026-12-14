@@ -79,6 +79,7 @@ Any host that runs a Docker image with a persistent disk works the same way, suc
 | `GESSO_WORKDIR` | current folder (`/data` in Docker) | Folder that holds every workspace (in `workspaces/`) |
 | `GESSO_PUBLIC_URL` | from the request's `Host` and `X-Forwarded-*` headers | The server's public address, used in connector URLs and download links |
 | `GESSO_WORKSPACE_DAYS` | `7` | Delete workspaces idle for this many days |
+| `GESSO_PSD_HOURS` | `24` | Delete exported PSDs this many hours after export, even in workspaces in use, so they don't fill the space fonts and images need. Uploads and imported assets are never touched. Every PSD export tells the user when its file goes. `0` keeps PSDs as long as the workspace |
 | `GESSO_WORKSPACE_MB` | `2048` | Most a workspace may hold |
 | `GESSO_UPLOAD_MB` | `100` | Largest single upload |
 | `GESSO_MAX_MEGAPIXELS` | `40` | Largest artboard a render or export may produce, at its scale |

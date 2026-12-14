@@ -124,6 +124,7 @@ if (process.argv.includes("--hosted-worker")) {
     ...(process.env.HOST ? { host: process.env.HOST } : {}),
     ...(process.env.GESSO_PUBLIC_URL ? { publicUrl: process.env.GESSO_PUBLIC_URL } : {}),
     ...(number("GESSO_WORKSPACE_DAYS") ? { workspaceDays: number("GESSO_WORKSPACE_DAYS")! } : {}),
+    ...(process.env.GESSO_PSD_HOURS ? { psdHours: number("GESSO_PSD_HOURS")! } : {}),
     ...(number("GESSO_WORKSPACE_MB") ? { workspaceMb: number("GESSO_WORKSPACE_MB")! } : {}),
     ...(number("GESSO_UPLOAD_MB") ? { uploadMb: number("GESSO_UPLOAD_MB")! } : {}),
     ...(number("GESSO_MAX_MEGAPIXELS") ? { maxMegapixels: number("GESSO_MAX_MEGAPIXELS")! } : {}),
