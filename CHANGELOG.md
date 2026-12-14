@@ -11,6 +11,7 @@ Versions of `gesso-mcp`, the npm package and Claude Desktop extension. Each vers
   - `atmosphere`: fog rising from the bottom and a glow behind the subject.
   - `title-metal`: a polished metal title, with a gradient, a bevel and a shadow sized to the type.
 - **Presets** `one-sheet` (2025×3000) and `quad` (3000×2250).
+- **Hosted uploads say why they fail:** when a workspace is over its size limit (exports count too), the upload page now explains it instead of showing a bare "error code: 502", because the server answers before closing the connection. Uploads to a workspace that is already full are refused at once.
 
 ## 0.14.0 (2026-10-29)
 

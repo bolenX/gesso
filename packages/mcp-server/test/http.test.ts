@@ -186,3 +186,42 @@ describe("hosted HTTP server", () => {
     expect(await readdir(join(root, "workspaces"))).not.toContain(stale);
   });
 });
+
+describe("hosted uploads when a workspace is full", () => {
+  let base: string;
+  let root: string;
+  let close: () => Promise<void>;
+
+  beforeAll(async () => {
+    root = await mkdtemp(join(tmpdir(), "gesso-full-"));
+    const started = await startHttp({ port: 0, host: "127.0.0.1", baseDir: root, hosted: true, workspaceMb: 1 });
+    base = started.url;
+    close = started.close;
+  });
+  afterAll(() => close());
+
+  const newWorkspace = async () => {
+    const res = await fetch(`${base}/new`, { redirect: "manual" });
+    return res.headers.get("location")!.replace("/w/", "");
+  };
+
+  it("answers with why, instead of dropping the connection (a bare 502 behind a proxy)", async () => {
+    const key = await newWorkspace();
+    // Within the limit, an upload lands.
+    expect((await fetch(`${base}/files/${key}/uploads/a.ttf`, { method: "PUT", body: Buffer.alloc(600_000) })).status).toBe(201);
+    // One that would go over it is refused, with the reason.
+    const over = await fetch(`${base}/files/${key}/uploads/b.ttf`, { method: "PUT", body: Buffer.alloc(600_000) });
+    expect(over.status).toBe(413);
+    expect(await over.text()).toMatch(/workspace is full/);
+    expect(await readdir(join(root, "workspaces", key, "uploads"))).toEqual(["a.ttf"]);
+  });
+
+  it("refuses even a small font once exports have filled the workspace", async () => {
+    const key = await newWorkspace();
+    await mkdir(join(root, "workspaces", key, "exports"), { recursive: true });
+    await writeFile(join(root, "workspaces", key, "exports", "big.psd"), Buffer.alloc(2 * 1024 * 1024));
+    const res = await fetch(`${base}/files/${key}/uploads/font.otf`, { method: "PUT", body: Buffer.alloc(30_000) });
+    expect(res.status).toBe(413);
+    expect(await res.text()).toMatch(/holds 2 MB and the limit is 1 MB/);
+  });
+});
