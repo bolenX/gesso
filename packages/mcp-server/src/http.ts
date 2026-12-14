@@ -540,26 +540,44 @@ async function upload(req: IncomingMessage, res: ServerResponse, ws: Workspace, 
   if (!path.startsWith("uploads/") || !name) {
     return void res.writeHead(400, { "content-type": "text/plain" }).end(`Upload to ${usage}\n`);
   }
-  const limit = (options.uploadMb ?? 100) * 1024 * 1024;
-  const quota = (options.workspaceMb ?? 2048) * 1024 * 1024;
+  const limitMb = options.uploadMb ?? 100;
+  const quotaMb = options.workspaceMb ?? 2048;
+  const limit = limitMb * 1024 * 1024;
+  const quota = quotaMb * 1024 * 1024;
   const used = await folderSize(ws.dir);
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += (chunk as Buffer).length;
-    if (size > limit || used + size > quota) {
-      req.destroy();
-      return void res
-        .writeHead(413, { "content-type": "text/plain" })
-        .end(size > limit ? `Uploads are limited to ${options.uploadMb ?? 100} MB\n` : `This workspace is full (${options.workspaceMb ?? 2048} MB). Delete it or start a new one.\n`);
-    }
-    chunks.push(chunk as Buffer);
-  }
+  const tooBig = `Uploads are limited to ${limitMb} MB.\n`;
+  const full = `This workspace is full: it holds ${megabytes(used)} and the limit is ${megabytes(quota)}, so nothing more can be uploaded. Exports count too. Ask whoever runs this Gesso server to free space or raise GESSO_WORKSPACE_MB.\n`;
+  // Refusing must still answer: a connection dropped without a reply reaches the browser as a bare 502
+  // from the proxy in front. Answer, then read and discard the rest of the body so the socket closes cleanly.
+  const refuse = (message: string) => {
+    res.writeHead(413, { "content-type": "text/plain; charset=utf-8", connection: "close" }).end(message);
+    req.resume();
+  };
+  const declared = Number(req.headers["content-length"]);
+  if (declared > limit) return refuse(tooBig);
+  if (used >= quota || used + (declared || 0) > quota) return refuse(full);
+  const body = await new Promise<Buffer | undefined>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const onData = (chunk: Buffer) => {
+      size += chunk.length;
+      if (size <= limit && used + size <= quota) return void chunks.push(chunk);
+      req.off("data", onData);
+      refuse(size > limit ? tooBig : full);
+      resolve(undefined);
+    };
+    req.on("data", onData);
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  }).catch(() => undefined);
+  if (!body || res.headersSent) return;
   const dir = join(ws.dir, "uploads");
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, name), Buffer.concat(chunks));
-  res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ path: `uploads/${name}`, bytes: size }));
+  await writeFile(join(dir, name), body);
+  res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ path: `uploads/${name}`, bytes: body.length }));
 }
+
+const megabytes = (bytes: number) => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`);
 
 async function folderSize(dir: string): Promise<number> {
   let total = 0;
