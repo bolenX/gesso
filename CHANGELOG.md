@@ -12,6 +12,7 @@ Versions of `gesso-mcp`, the npm package and Claude Desktop extension. Each vers
   - `title-metal`: a polished metal title, with a gradient, a bevel and a shadow sized to the type.
 - **Presets** `one-sheet` (2025×3000) and `quad` (3000×2250).
 - **Hosted uploads say why they fail:** when a workspace is over its size limit (exports count too), the upload page now explains it instead of showing a bare "error code: 502", because the server answers before closing the connection. Uploads to a workspace that is already full are refused at once.
+- **Hosted servers remove exported PSDs after 24 hours**, so they stop filling the space that fonts and images need. The hourly clean-up deletes PSDs older than that from every workspace, including ones in use; uploads and imported assets are never touched. Every PSD export reminds the user: the result card shows "Download your PSD now: it will be removed from this server in 24 hours", with the time, and the agent is told to pass it on. A download link to a removed PSD says what happened instead of a bare 404. Change the hours with `GESSO_PSD_HOURS`, or set it to `0` to keep PSDs.
 
 ## 0.14.0 (2026-10-29)
 

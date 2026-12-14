@@ -69,6 +69,7 @@ pre { margin:0; padding:10px 12px; border:1px solid var(--rule); border-radius:6
 .file button:focus-visible { outline:2px solid var(--blue); outline-offset:2px; }
 .ready { font-weight:600; }
 .warn { font-size:12px; padding:4px 8px; border-left:3px solid var(--yellow); }
+.note { font-size:12px; font-weight:600; padding:6px 8px; border-left:3px solid var(--orange); }
 .what b { color:var(--orange); font-weight:600; }
 .foot { display:flex; justify-content:space-between; color:var(--muted); font-size:11px; border-top:1px solid var(--rule); padding-top:8px; }
 .foot a { color:inherit; }
@@ -112,6 +113,7 @@ function show(data, content = []) {
     body.append(files);
   }
   if (data.outline) body.append(el("pre", null, data.outline));
+  for (const n of data.notes ?? []) body.append(el("div", "note", n));
   for (const w of data.warnings ?? []) body.append(el("div", "warn", "Warning: " + w));
 }
 globalThis.gessoShow = show; // lets a test page render the card without a host
