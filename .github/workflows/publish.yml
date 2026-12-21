@@ -47,12 +47,18 @@ jobs:
         if: steps.check.outputs.skip != 'true'
         run: npm install -g npm@11.6.2
       - name: Publish
+        id: publish
         if: steps.check.outputs.skip != 'true'
         working-directory: packages/gesso-mcp
         # Provenance links the npm package to the commit and workflow that built it.
         run: npm publish --access public --provenance
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # npm answers a refused upload with "404 Not Found", which reads like a missing package.
+      - name: Explain a refused upload
+        if: failure() && steps.publish.outcome == 'failure'
+        run: |
+          echo "::error title=npm refused the upload::A 404 from npm publish means npm didn't accept this workflow's sign-in. Check that Trusted Publishing for gesso-mcp on npmjs.com names user bolenX, repository gesso and workflow publish.yml (environment empty), or that NPM_TOKEN can still publish. Then run this workflow again."
 
   # Lists the new version in the official MCP Registry (registry.modelcontextprotocol.io), which VS Code,
   # GitHub and other directories read. It signs in with this workflow's GitHub identity, so there's no secret;
