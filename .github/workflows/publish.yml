@@ -58,6 +58,8 @@ jobs:
       - name: Explain a refused upload
         if: failure() && steps.publish.outcome == 'failure'
         run: |
+          # npm's debug log says why the Trusted Publishing sign-in failed (these lines never hold a token).
+          grep -h " oidc " ~/.npm/_logs/*debug*.log || echo "npm's log has no Trusted Publishing lines"
           echo "::error title=npm refused the upload::A 404 from npm publish means npm didn't accept this workflow's sign-in. Check that Trusted Publishing for gesso-mcp on npmjs.com names user bolenX, repository gesso and workflow publish.yml (environment empty), or that NPM_TOKEN can still publish. Then run this workflow again."
 
   # Lists the new version in the official MCP Registry (registry.modelcontextprotocol.io), which VS Code,
