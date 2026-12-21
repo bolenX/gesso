@@ -4,7 +4,19 @@ Versions of `gesso-mcp`, the npm package and Claude Desktop extension. Each vers
 
 ## Unreleased
 
-Photoshop's whole Filter menu, and Gesso as a plugin and in the agents' directories.
+- **A film poster skill** (`film-poster`): one-sheets, teasers and key art, the way a studio's designers make them. It covers the formats (US one-sheet, A1, UK quad, streaming box art, social), eight poster types and what each genre's colour, title and composition look like, the layout from the names above the title to the billing block, title treatments, and building the key art. It has checks a studio would make: the thumbnail test, reading order, title contrast and skin that survives the grade. Five recipes:
+  - `one-sheet`: the type over your key art, in proportion: names, tagline, a bottom scrim, a title that shrinks to fit, the release line and a condensed billing block.
+  - `blockbuster-grade`: orange and teal, with teal shadows, warm skin, punch, a vignette and grain.
+  - `thriller-grade`: cold and muted, with a blue cast held to the shadows so faces don't go grey.
+  - `atmosphere`: fog rising from the bottom and a glow behind the subject.
+  - `title-metal`: a polished metal title, with a gradient, a bevel and a shadow sized to the type.
+- **Presets** `one-sheet` (2025×3000) and `quad` (3000×2250).
+- **Hosted uploads say why they fail:** when a workspace is over its size limit (exports count too), the upload page now explains it instead of showing a bare "error code: 502", because the server answers before closing the connection. Uploads to a workspace that is already full are refused at once.
+- **Hosted servers remove exported PSDs after 24 hours**, so they stop filling the space that fonts and images need. The hourly clean-up deletes PSDs older than that from every workspace, including ones in use; uploads and imported assets are never touched. Every PSD export reminds the user: the result card shows "Download your PSD now: it will be removed from this server in 24 hours", with the time, and the agent is told to pass it on. A download link to a removed PSD says what happened instead of a bare 404. Change the hours with `GESSO_PSD_HOURS`, or set it to `0` to keep PSDs.
+
+## 0.14.0 (2026-10-29)
+
+0.14.0 completes Photoshop's Filter menu, with 47 new filters (the whole Filter Gallery, Adaptive Wide Angle, Vanishing Point, Flame, Picture Frame, Tree, Relight and Color to Alpha), and makes Gesso a plugin for Claude, ChatGPT and Codex, Copilot and Cursor, listed in the official MCP Registry.
 
 - **Every filter in Photoshop's Filter menu:** 47 new ones, for 121 in all.
   - **The whole Filter Gallery:** the 13 Artistic filters Gesso didn't have (Colored Pencil, Dry Brush, Film Grain, Fresco, Neon Glow, Paint Daubs, Palette Knife, Plastic Wrap, Rough Pastels, Smudge Stick, Sponge, Underpainting, Watercolor), all 8 Brush Strokes, the 13 Sketch filters, which draw in any two colours, and all 6 Texture filters, with canvas, burlap, brick and sandstone surfaces. Each takes Photoshop's parameters, ranges and defaults.

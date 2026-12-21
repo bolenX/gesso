@@ -36,6 +36,8 @@ export type HttpOptions = {
   publicUrl?: string;
   /** Hosted: delete workspaces nobody has used for this many days. */
   workspaceDays?: number;
+  /** Hosted: delete exported PSDs this many hours after they were written (default 24; 0 keeps them as long as the workspace). */
+  psdHours?: number;
   /** Hosted: most a workspace may hold, in MB. */
   workspaceMb?: number;
   /** Hosted: largest upload, in MB. */
@@ -129,6 +131,7 @@ export async function startHttp(options: HttpOptions): Promise<{ server: Server;
   const maxPixels = hosted ? (options.maxMegapixels ?? 40) * 1e6 : undefined;
   const created = new Map<string, number[]>();
   const days = options.workspaceDays ?? 7;
+  const psdHours = hosted && !personal ? (options.psdHours ?? 24) : 0;
 
   const origin = (req: IncomingMessage) => {
     if (publicUrl) return publicUrl.replace(/\/$/, "");
@@ -197,6 +200,8 @@ export async function startHttp(options: HttpOptions): Promise<{ server: Server;
       const last = (await stat(join(dir, ".last")).catch(() => stat(dir))).mtimeMs;
       if (Date.now() - last > days * 86_400_000) await rm(dir, { recursive: true, force: true });
     }
+    // Exported PSDs are the big files; past their hours they go, even from workspaces in use, so fonts and images keep their room.
+    if (psdHours > 0) for (const key of await readdir(root).catch(() => [])) if (KEY.test(key)) await removeOldPsds(join(root, key), Date.now() - psdHours * 3_600_000);
   };
   // Never on a personal server: its workspace is the user's own folder.
   const sweeper = hosted && !personal ? setInterval(() => void cleanup(), 3_600_000).unref() : undefined;
@@ -243,7 +248,7 @@ export async function startHttp(options: HttpOptions): Promise<{ server: Server;
   const disabled = options.disabledTools?.length ? new Set(options.disabledTools) : undefined;
   const pool =
     hosted && !personal && options.workers && options.workers.count >= 2
-      ? new Pool({ ...options.workers, config: { baseDir: options.baseDir, secret: secret!.toString("hex"), days, ...(maxPixels ? { maxPixels } : {}), requestMb: options.requestMb ?? 32, ...(disabled ? { disabledTools: [...disabled] } : {}) } })
+      ? new Pool({ ...options.workers, config: { baseDir: options.baseDir, secret: secret!.toString("hex"), days, ...(psdHours ? { psdHours } : {}), ...(maxPixels ? { maxPixels } : {}), requestMb: options.requestMb ?? 32, ...(disabled ? { disabledTools: [...disabled] } : {}) } })
       : undefined;
   await pool?.start();
 
@@ -299,12 +304,15 @@ export async function startHttp(options: HttpOptions): Promise<{ server: Server;
     }
     if (pool && ws) return pool.forward(req, res, ws.key, body, { base: origin(req), via });
     const target = ws ?? { key: "", dir: options.baseDir, ...local };
-    return serveMcp(req, res, target, body, linksFor(sealer, days, origin(req), target, via), maxPixels, hosted, disabled, options.jsonResponse);
+    return serveMcp(req, res, target, body, { ...linksFor(sealer, days, origin(req), target, via), psdHours }, maxPixels, hosted, disabled, options.jsonResponse);
   };
 
   const sendFile = async (req: IncomingMessage, res: ServerResponse, file: string) => {
     const info = await stat(file).catch(() => undefined);
-    if (!info?.isFile()) return void res.writeHead(404).end();
+    if (!info?.isFile()) {
+      const why = psdHours && extname(file).toLowerCase() === ".psd" ? `This server keeps exported PSDs for ${psdHours === 1 ? "1 hour" : `${psdHours} hours`}, so this one has been removed.` : "This file isn't on the server any more.";
+      return html(res, 404, page("File removed", `<h1>This file has been removed</h1><p>${why}</p><p>Ask your agent to export it again.</p>`));
+    }
     const type = MIME[extname(file).toLowerCase()] ?? "application/octet-stream";
     const inline = type.startsWith("image/") && type !== "image/vnd.adobe.photoshop" && type !== "image/svg+xml";
     res.writeHead(200, {
@@ -494,8 +502,27 @@ export function linksFor(sealer: Sealer | undefined, days: number, base: string,
   return {};
 }
 
+/** The user's own files: uploads, imported assets and the documents themselves. Their PSDs are never removed. */
+const KEEP_PSDS = new Set(["uploads", "assets", ".gesso"]);
+
+/** Removes PSDs written before `cutoff` (ms) anywhere in a workspace except the user's own folders. */
+export async function removeOldPsds(dir: string, cutoff: number): Promise<void> {
+  const walk = async (folder: string, top: boolean): Promise<void> => {
+    for (const entry of await readdir(folder, { withFileTypes: true }).catch(() => [])) {
+      const path = join(folder, entry.name);
+      if (entry.isDirectory()) {
+        if (!(top && KEEP_PSDS.has(entry.name))) await walk(path, false);
+      } else if (entry.isFile() && extname(entry.name).toLowerCase() === ".psd") {
+        const info = await stat(path).catch(() => undefined);
+        if (info && info.mtimeMs < cutoff) await rm(path, { force: true });
+      }
+    }
+  };
+  await walk(dir, true);
+}
+
 /** Runs one MCP request against a workspace, with a server made for it (the transport is stateless). */
-export async function serveMcp(req: IncomingMessage, res: ServerResponse, ws: { dir: string; store: DocStore; state: ServerState }, body: unknown, links: ReturnType<typeof linksFor>, maxPixels: number | undefined, confined: boolean, disabledTools?: ReadonlySet<string>, jsonResponse = false) {
+export async function serveMcp(req: IncomingMessage, res: ServerResponse, ws: { dir: string; store: DocStore; state: ServerState }, body: unknown, links: ReturnType<typeof linksFor> & { psdHours?: number }, maxPixels: number | undefined, confined: boolean, disabledTools?: ReadonlySet<string>, jsonResponse = false) {
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, ...(jsonResponse ? { enableJsonResponse: true } : {}) });
   res.on("close", () => void transport.close());
   const server = createServer({
@@ -505,6 +532,7 @@ export async function serveMcp(req: IncomingMessage, res: ServerResponse, ws: { 
     confined,
     ...(links.fileUrl ? { fileUrl: links.fileUrl } : {}),
     ...(links.uploadUrl ? { uploadUrl: links.uploadUrl } : {}),
+    ...(links.psdHours ? { psdHours: links.psdHours } : {}),
     ...(maxPixels ? { maxPixels } : {}),
     ...(disabledTools ? { disabledTools } : {}),
   });
@@ -540,26 +568,44 @@ async function upload(req: IncomingMessage, res: ServerResponse, ws: Workspace, 
   if (!path.startsWith("uploads/") || !name) {
     return void res.writeHead(400, { "content-type": "text/plain" }).end(`Upload to ${usage}\n`);
   }
-  const limit = (options.uploadMb ?? 100) * 1024 * 1024;
-  const quota = (options.workspaceMb ?? 2048) * 1024 * 1024;
+  const limitMb = options.uploadMb ?? 100;
+  const quotaMb = options.workspaceMb ?? 2048;
+  const limit = limitMb * 1024 * 1024;
+  const quota = quotaMb * 1024 * 1024;
   const used = await folderSize(ws.dir);
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += (chunk as Buffer).length;
-    if (size > limit || used + size > quota) {
-      req.destroy();
-      return void res
-        .writeHead(413, { "content-type": "text/plain" })
-        .end(size > limit ? `Uploads are limited to ${options.uploadMb ?? 100} MB\n` : `This workspace is full (${options.workspaceMb ?? 2048} MB). Delete it or start a new one.\n`);
-    }
-    chunks.push(chunk as Buffer);
-  }
+  const tooBig = `Uploads are limited to ${limitMb} MB.\n`;
+  const full = `This workspace is full: it holds ${megabytes(used)} and the limit is ${megabytes(quota)}, so nothing more can be uploaded. Exports count too. Ask whoever runs this Gesso server to free space or raise GESSO_WORKSPACE_MB.\n`;
+  // Refusing must still answer: a connection dropped without a reply reaches the browser as a bare 502
+  // from the proxy in front. Answer, then read and discard the rest of the body so the socket closes cleanly.
+  const refuse = (message: string) => {
+    res.writeHead(413, { "content-type": "text/plain; charset=utf-8", connection: "close" }).end(message);
+    req.resume();
+  };
+  const declared = Number(req.headers["content-length"]);
+  if (declared > limit) return refuse(tooBig);
+  if (used >= quota || used + (declared || 0) > quota) return refuse(full);
+  const body = await new Promise<Buffer | undefined>((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    const onData = (chunk: Buffer) => {
+      size += chunk.length;
+      if (size <= limit && used + size <= quota) return void chunks.push(chunk);
+      req.off("data", onData);
+      refuse(size > limit ? tooBig : full);
+      resolve(undefined);
+    };
+    req.on("data", onData);
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  }).catch(() => undefined);
+  if (!body || res.headersSent) return;
   const dir = join(ws.dir, "uploads");
   await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, name), Buffer.concat(chunks));
-  res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ path: `uploads/${name}`, bytes: size }));
+  await writeFile(join(dir, name), body);
+  res.writeHead(201, { "content-type": "application/json" }).end(JSON.stringify({ path: `uploads/${name}`, bytes: body.length }));
 }
+
+const megabytes = (bytes: number) => (bytes >= 1024 ** 3 ? `${(bytes / 1024 ** 3).toFixed(1)} GB` : `${Math.round(bytes / 1024 ** 2)} MB`);
 
 async function folderSize(dir: string): Promise<number> {
   let total = 0;

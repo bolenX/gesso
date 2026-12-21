@@ -215,7 +215,7 @@ Start `hermes chat`. If Hermes is already running, run `/reload-mcp`. Gesso's to
 
 ## The Gesso plugin
 
-The plugin bundles two things: a connection to Gesso's free hosted server, and Gesso's 31 skills plus a get-started guide, which your agent loads when a task needs them. It's one folder, [`plugins/gesso`](../plugins/gesso), that every agent below reads in its own format.
+The plugin bundles two things: a connection to Gesso's free hosted server, and Gesso's 32 skills plus a get-started guide, which your agent loads when a task needs them. It's one folder, [`plugins/gesso`](../plugins/gesso), that every agent below reads in its own format.
 
 | Agent | Install |
 | --- | --- |
@@ -239,7 +239,7 @@ Connect to `https://mcp.gesso.run/mcp`:
 - **claude.ai:** go to **Settings › Connectors › Add custom connector** and paste the address.
 - **ChatGPT:** turn on **Settings › Apps › Advanced settings › Developer mode**, then **Create app** with the address and OAuth.
 
-On Gesso's page, choose **Continue without an account**. You get a private workspace, which is deleted after 7 days without use. To bring in your own images, the agent gives you an upload link, or imports them from a web address.
+On Gesso's page, choose **Continue without an account**. You get a private workspace, which is deleted after 7 days without use. Exported PSDs are removed 24 hours after export, so download them when they're made. To bring in your own images, the agent gives you an upload link, or imports them from a web address.
 
 ### From your own computer
 

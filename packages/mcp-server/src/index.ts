@@ -131,6 +131,8 @@ type CardData = {
   revision: number;
   changed?: string[];
   warnings?: string[];
+  /** Things the user should know, shown on the card above any warnings, e.g. when the server will delete a file. */
+  notes?: string[];
   outline?: string;
   /** Preview sizes, in the same order as the result's image parts; the images themselves stay out of the card data. */
   previews?: Array<{ artboard: string; width: number; height: number }>;
@@ -178,6 +180,15 @@ export type ServerOptions = {
   uploadUrl?: string;
   /** Tools this server leaves out, e.g. gen_prepare on a server listed where AI-generation tools aren't allowed. */
   disabledTools?: ReadonlySet<string>;
+  /** Hosted: the server deletes exported PSDs this many hours after export; every PSD export says so. */
+  psdHours?: number;
+};
+
+const hours = (n: number) => (n === 1 ? "1 hour" : `${n} hours`);
+/** The reminder every PSD export carries on a server that deletes PSDs: in the result, on the card, and for the agent to pass on. */
+export const psdReminder = (psdHours: number, now = Date.now()) => {
+  const at = new Date(now + psdHours * 3_600_000).toISOString().slice(0, 16).replace("T", " ");
+  return `Download your PSD now: it will be removed from this server in ${hours(psdHours)} (around ${at} UTC). To get it again after that, ask for a new export.`;
 };
 
 /** Exports still running, files this workspace exported (the only ones the download tool serves), and recent full renders. */
@@ -203,6 +214,7 @@ export function createServer({
   state = newServerState(),
   uploadUrl,
   disabledTools,
+  psdHours,
 }: ServerOptions = {}): McpServer {
   const { exports, exported } = state;
   const scrub = confined ? scrubber(baseDir) : undefined;
@@ -222,6 +234,7 @@ export function createServer({
       instructions: [
         "Gesso builds layered images as data and exports PSDs that stay editable in Photoshop.",
         "Read documents with canvas_outline, change them only with canvas_patch, and check your work with canvas_render before finishing: zoom into regions at 100–200% for detail, compare with earlier revisions, and measure tones and colours with canvas_inspect.",
+        ...(psdHours ? [`This server deletes exported PSDs ${hours(psdHours)} after export to keep room for fonts and images. Every time you export a PSD, tell the user, in your reply, the reminder the export result gives, and give them the download link.`] : []),
         ...(uploadUrl ? [`Files live in a private workspace on this server. The user can upload images, fonts and PSDs at ${uploadUrl} (the link works for a day), then give asset_import the path, such as uploads/photo.jpg. asset_import also takes a URL or base64 data.`] : []),
         ...(skills.length
           ? [`For these tasks, read the matching recipe with skill_read first: ${skills.map((s) => `${s.name} (${s.description})`).join("; ")}.`]
@@ -1131,11 +1144,13 @@ export function createServer({
       });
     }
     const manifestUrl = fileUrl?.(manifestPath);
-    return withCard(json({ ...manifest, files: files.map(withUrl), ...(manifestUrl ? { manifestUrl } : {}) }), {
+    const reminder = psdHours && files.some((f) => extname(f.path).toLowerCase() === ".psd") ? psdReminder(psdHours) : undefined;
+    return withCard(json({ ...manifest, files: files.map(withUrl), ...(manifestUrl ? { manifestUrl } : {}), ...(reminder ? { reminder: `Tell the user: ${reminder}` } : {}) }), {
       kind: "export",
       doc: d.id,
       revision: d.revision,
       files: cardFiles,
+      ...(reminder ? { notes: [reminder] } : {}),
       warnings: files.flatMap((f) => ("warnings" in f ? f.warnings : [])),
     });
   }

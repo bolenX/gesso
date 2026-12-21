@@ -28,7 +28,7 @@ Gesso runs entirely on your computer. We don't receive anything from it: there a
 
 | What | Why | How long |
 | --- | --- | --- |
-| **Your workspace:** documents and their history, files you upload, images imported from web addresses, exports, and job files | To do what you ask: edit, render and export your images | Deleted automatically 7 days after the workspace was last used, or sooner when you ask |
+| **Your workspace:** documents and their history, files you upload, images imported from web addresses, exports, and job files | To do what you ask: edit, render and export your images | Deleted automatically 7 days after the workspace was last used, or sooner when you ask. Exported PSDs are deleted 24 hours after export |
 | **Revoked sign-ins:** random ids of signed-out or replaced tokens | So a signed-out token can't be used again | Until the token would have expired, at most 60 days |
 | **Request logs:** time, request type, tool name, result, duration, and a one-way hash of the workspace | To keep the service running and find problems | [up to 30 days] |
 | **Addresses (IP):** kept in memory to limit how many workspaces one address can create | To prevent abuse | One hour, in memory only |
