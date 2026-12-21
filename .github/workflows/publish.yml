@@ -6,6 +6,8 @@ name: Publish gesso-mcp
 # It signs in to npm with Trusted Publishing (this workflow's GitHub identity, set
 # up once on npmjs.com under the package's Settings › Trusted publishing), so no
 # token can expire. Without that, it falls back to an npm token in NPM_TOKEN.
+# The entry there must read: GitHub Actions, user bolenX, repository gesso,
+# workflow publish.yml, no environment. npm says "package not found" otherwise.
 on:
   push:
     branches: [main]
