@@ -85,7 +85,7 @@ export type LayerPart = {
   fontSize?: number;
   /** Laid-out lines of a text layer: UTF-16 ranges of the text as drawn (displayRuns), with x and baseline in artboard units. */
   lines?: TextLine[];
-  /** Where Photoshop would set the first baseline below the top of a text box: the height of the first line's "d". */
+  /** Where Photoshop would set the first baseline below the top of a text box: the height of the first line's capitals. */
   firstAscent?: number;
   /** The bottom of the last line's descenders, in artboard units. */
   textBottom?: number;
@@ -1538,7 +1538,7 @@ class Compositor {
     this.drawScaled(canvas, (c) => laid.draw(c, x, box.y));
     this.textLines.set(layer.id, {
       lines: laid.lines.map((l) => ({ start: l.start, end: l.end, left: x + l.left, baseline: box.y + l.baseline })),
-      firstAscent: this.firstAscent(layer, size, laid.lines[0]),
+      firstAscent: this.firstAscent(layer, size, "H", laid.lines[0]),
       textBottom: box.y + laid.height,
     });
     laid.delete();
@@ -1681,7 +1681,7 @@ class Compositor {
       const on = slice(line.startIndex, Math.max(line.endIncludingNewline, line.startIndex + 1));
       return Math.max(...(on.length ? on : pieces.slice(-1)).map((r) => r.leading ?? style.leading ?? (r.lineSize ?? r.size ?? style.size) * AUTO_LEADING)) * k;
     };
-    let baseline = typeof first === "number" ? first : this.firstAscent(layer, size, metrics[0] && { start: metrics[0].startIndex, end: metrics[0].endExcludingWhitespaces });
+    let baseline = typeof first === "number" ? first : this.firstAscent(layer, size, first === "ascent" ? "d" : "H", metrics[0] && { start: metrics[0].startIndex, end: metrics[0].endExcludingWhitespaces });
     const lines = metrics.map((m, i) => {
       if (i) baseline += leadingOf(m);
       return { start: m.startIndex, end: m.endExcludingWhitespaces, left: m.left, baseline };
@@ -1716,8 +1716,8 @@ class Compositor {
     };
   }
 
-  /** How far Photoshop sets the first baseline below the top of a text box: the tallest "d" on the first line. */
-  private firstAscent(layer: TextLayer, size: number, line: { start: number; end: number } | undefined): number {
+  /** How far Photoshop sets the first baseline below the top of a text box: the tallest such letter on the first line. */
+  private firstAscent(layer: TextLayer, size: number, letter: "H" | "d", line: { start: number; end: number } | undefined): number {
     const { style } = layer;
     const k = size / style.size;
     let at = 0;
@@ -1726,7 +1726,7 @@ class Compositor {
       at += run.text.length;
       if (from > 0 && from >= Math.max(line?.end ?? 0, 1)) return [];
       const font = fontFor(this.res.faces, run.font ?? style.font, run.weight ?? style.weight)?.font ?? this.res.faces[0];
-      return [(font ? letterHeight(this.ck, font.bytes) : 0.72) * (run.lineSize ?? run.size ?? style.size) * k];
+      return [(font ? letterHeight(this.ck, font.bytes, letter) : 0.72) * (run.lineSize ?? run.size ?? style.size) * k];
     });
     return Math.max(...heights);
   }

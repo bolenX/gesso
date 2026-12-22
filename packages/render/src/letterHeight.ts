@@ -1,24 +1,25 @@
 import { createHash } from "node:crypto";
 import type { CanvasKit } from "canvaskit-wasm";
 
-// Photoshop sets a text box's first baseline by the height of the font's lowercase "d", read from its
-// outline: files it saved measure so to the pixel, across fonts whose stored ascents say something else.
+// Photoshop sets a text box's first baseline by the height of a letter, read from the font's outlines: a
+// capital since 2027, a lowercase "d" before. Files it saved measure so to the pixel, across fonts whose
+// stored ascents say something else.
 
 const heights = new Map<string, number>();
 /** Drawn at this size and read off the pixels: outline bounds only come in steps of 1/64 of the size. */
 const SIZE = 1000;
 
-/** The height of the font's "d" as a share of its size (about 0.7 to 0.8). */
-export function letterHeight(ck: CanvasKit, font: Uint8Array): number {
-  const key = createHash("sha1").update(font).digest("base64");
+/** The height of a letter in this font as a share of its size: about 0.7 for "H", 0.7 to 0.8 for "d". */
+export function letterHeight(ck: CanvasKit, font: Uint8Array, letter: "H" | "d"): number {
+  const key = letter + createHash("sha1").update(font).digest("base64");
   const known = heights.get(key);
   if (known !== undefined) return known;
-  const height = measure(ck, font) ?? 0.72;
+  const height = measure(ck, font, letter) ?? 0.72;
   heights.set(key, height);
   return height;
 }
 
-function measure(ck: CanvasKit, bytes: Uint8Array): number | undefined {
+function measure(ck: CanvasKit, bytes: Uint8Array, letter: string): number | undefined {
   const typeface = ck.Typeface.MakeFreeTypeFaceFromData(bytes.slice().buffer);
   if (!typeface) return undefined;
   const font = new ck.Font(typeface, SIZE);
@@ -26,8 +27,8 @@ function measure(ck: CanvasKit, bytes: Uint8Array): number | undefined {
   font.setSubpixel(true);
   const surface = ck.MakeSurface(SIZE * 1.2, SIZE * 1.4);
   try {
-    // A font without a "d", such as one of icons or Arabic alone, falls back to its ascent.
-    if (!surface || !font.getGlyphIDs("d")[0]) {
+    // A font without the letter, such as one of icons or Arabic alone, falls back to its ascent.
+    if (!surface || !font.getGlyphIDs(letter)[0]) {
       const ascent = -font.getMetrics().ascent / SIZE;
       return ascent > 0.4 && ascent < 1 ? ascent : undefined;
     }
@@ -36,7 +37,7 @@ function measure(ck: CanvasKit, bytes: Uint8Array): number | undefined {
     paint.setAntiAlias(true);
     const canvas = surface.getCanvas();
     canvas.clear(ck.TRANSPARENT);
-    canvas.drawText("d", SIZE * 0.1, base, paint, font);
+    canvas.drawText(letter, SIZE * 0.1, base, paint, font);
     paint.delete();
     const [w, h] = [surface.width(), surface.height()];
     const px = canvas.readPixels(0, 0, { width: w, height: h, colorType: ck.ColorType.RGBA_8888, alphaType: ck.AlphaType.Unpremul, colorSpace: ck.ColorSpace.SRGB }) as Uint8Array | null;

@@ -551,7 +551,7 @@ export const ShapeLayer = LayerBase.extend({
 });
 
 /** Where a text box's first line sits: see TextLayer.box. */
-const FirstBaseline = z.union([z.enum(["ascent", "half-leading"]), z.number()]);
+const FirstBaseline = z.union([z.enum(["cap-height", "ascent", "half-leading"]), z.number()]);
 
 export const TextStyle = z.object({
   /** A font asset's family, or its PostScript name, full name, or family with `weight`. */
@@ -592,8 +592,9 @@ export const TextLayer = LayerBase.extend({
   /** Mixed styling: the runs' texts, joined, must equal content. */
   runs: z.array(TextRun).min(1).optional(),
   /**
-   * `firstBaseline` says where the first line sits. "ascent" is Photoshop's way: the baseline is one letter
-   * height (a "d") below the top of the box, whatever the leading, and lines are spaced by exactly the leading.
+   * `firstBaseline` says where the first line sits. "cap-height" is Photoshop's way: the baseline is the height of
+   * a capital below the top of the box, whatever the leading, and lines are spaced by exactly the leading. "ascent"
+   * is the same by the height of a "d", as Photoshop did before 2027.
    * A number puts the baseline that many px below the top. "half-leading", the default, splits the leading above and below each line.
    */
   box: z

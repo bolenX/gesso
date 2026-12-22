@@ -208,7 +208,7 @@ async function convertText(layer: PsdLayer, base: Record<string, unknown>, origi
   const capsOf = (s: TextStyle) => CAPS[s.fontCaps ?? 0] ?? "none";
   const size = sizeOf(style);
   const align = { left: "start", center: "center", right: "end", "justify-left": "justify", "justify-center": "justify", "justify-right": "justify", "justify-all": "justify" } as const;
-  const content = text.text.replace(/\r/g, "\n").replace(/\n$/, "");
+  const content = lineBreaks(text.text).replace(/\n$/, "");
   const textStyle: Record<string, unknown> = { font: await fontFamily(style.font?.name, ctx), size };
   if (style.fillColor) textStyle.fill = hex(style.fillColor);
   if (style.tracking) textStyle.tracking = style.tracking;
@@ -231,7 +231,7 @@ async function convertText(layer: PsdLayer, base: Record<string, unknown>, origi
     const [w, h] = [(r - l) * scale, (btm - t) * scale];
     const [cx, cy] = [a * ((l + r) / 2) + c * ((t + btm) / 2) + tx, b * ((l + r) / 2) + d * ((t + btm) / 2) + ty];
     frame = { x: cx - w / 2 - origin.x, y: cy - h / 2 - origin.y, w, h };
-    box = { kind: "area", firstBaseline: "ascent" };
+    box = { kind: "area", firstBaseline: firstBaseline(text) };
   } else {
     // Point text hangs from a point on its first baseline: the line's left end, middle or right end.
     const w = Math.max(1, (layer.right ?? 0) - (layer.left ?? 0));
@@ -247,7 +247,7 @@ async function convertText(layer: PsdLayer, base: Record<string, unknown>, origi
     const runs = [];
     for (const { length, style: own } of text.styleRuns) {
       const run: TextStyle = { ...shared, ...own };
-      const piece = text.text.slice(at, at + length).replace(/\r/g, "\n");
+      const piece = lineBreaks(text.text.slice(at, at + length));
       at += length;
       const r: Record<string, unknown> = { text: piece };
       if (run.font?.name && run.font.name !== style.font?.name) r.font = await fontFamily(run.font.name, ctx);
@@ -266,6 +266,20 @@ async function convertText(layer: PsdLayer, base: Record<string, unknown>, origi
     if (runs.map((r) => r.text).join("") === content && kept.some((r) => Object.keys(r).length > 1)) out.runs = kept;
   }
   return out as Layer;
+}
+
+/** Photoshop ends a paragraph with \r and breaks a line inside one (Shift+Return) with \u0003. */
+const lineBreaks = (text: string) => text.replaceAll("\r", "\n").replaceAll("\u0003", "\n");
+
+/**
+ * How the file places a text box's first line. Photoshop 2027 measures it by the capitals and says so in the
+ * text's frame; it also does that for text without a frame, which other programs write. A frame that says
+ * nothing is from an older Photoshop, which measures by the "d".
+ */
+function firstBaseline(text: NonNullable<PsdLayer["text"]>): "ascent" | "cap-height" {
+  // ag-psd's types capitalise this key; what it reads doesn't.
+  const frame = text.textPath?.data as { baselineAlignment?: { flag?: number } } | undefined;
+  return !frame || frame.baselineAlignment?.flag === 2 ? "cap-height" : "ascent";
 }
 
 /** The family a font asset registers for this PostScript name, adding the asset when the font is installed. */

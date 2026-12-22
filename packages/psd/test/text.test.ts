@@ -8,8 +8,10 @@ import { readPsd, writePsd as writeAgPsd, type Layer as PsdLayer } from "ag-psd"
 import { describe, expect, it } from "vitest";
 import { importPsd, writePsd } from "../src/index.js";
 
-// Text has to land where Photoshop puts it. In a text box Photoshop sets the first baseline one
-// "d" height below the top of the box, whatever the leading; every next line is one leading down.
+// Text has to land where Photoshop puts it. In a text box the first baseline sits one letter height below
+// the top of the box, whatever the leading; every next line is one leading down. Which letter depends on
+// the file: a "d" in files saved by Photoshop up to 2026, a capital in those from 2027, which also gives
+// that setting to text from files without one, such as Gesso's.
 
 const SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 const BOLD = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
@@ -29,8 +31,24 @@ const boxText = (text: string, style: Text["style"], box: { x: number; y: number
   ...extra,
 });
 
-const psdWith = (texts: Text[], size = 800) =>
-  Buffer.from(writeAgPsd({ width: size, height: size, children: texts.map((text, i) => ({ name: `t${i}`, left: 0, top: 0, right: 10, bottom: 10, text })) }, { generateThumbnail: false }) as ArrayBuffer);
+/** The text frames Photoshop saves beside the layers, one per text layer; `alignment` 2 is the capital height. */
+const frames = (texts: Text[], alignment?: number) =>
+  Buffer.from(
+    `/0 << /8 << /0 [ ${texts.map(() => `<< /0 << /2 << /0 1 ${alignment === undefined ? "" : `/10 << /0 ${alignment} /1 0.0 >> `}/11 << /4 -1 >> >> >> >>`).join(" ")} ] >> >>`,
+  ).toString("base64");
+
+const psdWith = (texts: Text[], size = 800, savedBy?: "photoshop-2026" | "photoshop-2027") =>
+  Buffer.from(
+    writeAgPsd(
+      {
+        width: size,
+        height: size,
+        children: texts.map((text, i) => ({ name: `t${i}`, left: 0, top: 0, right: 10, bottom: 10, text: { ...text, index: i } })),
+        ...(savedBy ? { engineData: frames(texts, savedBy === "photoshop-2027" ? 2 : undefined) } : {}),
+      },
+      { generateThumbnail: false },
+    ) as ArrayBuffer,
+  );
 
 async function open(bytes: Uint8Array): Promise<Doc> {
   const { doc } = await importPsd(bytes, { id: "opened", assetDir: await mkdtemp(join(tmpdir(), "gesso-text-")), uriBase: "opened", findFont: async (ps: string) => fonts[ps] });
@@ -54,14 +72,37 @@ async function ink(doc: Doc, id: string) {
 }
 
 describe.skipIf(!existsSync(SANS) || !existsSync(BOLD))("text lands where Photoshop puts it", () => {
-  it("sets the first baseline by the font's letter height, whatever the leading", async () => {
-    for (const [size, leading] of [[30, 35], [40, 45], [40, 62], [45, 62], [76, 86], [92, 104], [150, 132], [300, 300]] as const) {
-      const doc = await open(psdWith([boxText("HH", { fontSize: size, leading, autoLeading: false }, { x: 50, y: 100, w: 700, h: 500 })]));
-      const box = (await ink(doc, texts(doc)[0]!.id))!;
-      expect(box.bottom, `${size}/${leading} baseline`).toBeCloseTo(100 + D * size, 0);
-      expect(Math.abs(box.bottom - (100 + D * size)), `${size}/${leading} baseline`).toBeLessThan(0.6);
-      expect(Math.abs(box.top - (100 + (D - CAP) * size)), `${size}/${leading} capitals`).toBeLessThan(0.6);
+  it("sets the first baseline by the letter height the file asks for, whatever the leading", async () => {
+    for (const [savedBy, first] of [["photoshop-2026", D], ["photoshop-2027", CAP], [undefined, CAP]] as const) {
+      for (const [size, leading] of [[30, 35], [40, 45], [40, 62], [76, 86], [92, 104], [150, 132], [300, 300]] as const) {
+        const doc = await open(psdWith([boxText("HH", { fontSize: size, leading, autoLeading: false }, { x: 50, y: 100, w: 700, h: 500 })], 800, savedBy));
+        const box = (await ink(doc, texts(doc)[0]!.id))!;
+        expect(Math.abs(box.bottom - (100 + first * size)), `${savedBy} ${size}/${leading} baseline`).toBeLessThan(0.6);
+        expect(Math.abs(box.top - (100 + (first - CAP) * size)), `${savedBy} ${size}/${leading} capitals`).toBeLessThan(0.6);
+      }
     }
+  });
+
+  it("writes text boxes so a capital's height below the top is where Gesso drew the first baseline", async () => {
+    // Whichever way the text was placed in Gesso, new Photoshop measures an exported box by its capitals.
+    for (const savedBy of ["photoshop-2026", "photoshop-2027"] as const) {
+      const doc = await open(psdWith([boxText("HH", { fontSize: 200, leading: 220, autoLeading: false }, { x: 50, y: 100, w: 700, h: 500 })], 800, savedBy));
+      const drawn = (await ink(doc, texts(doc)[0]!.id))!;
+      const out = readPsd((await writePsd(doc)).bytes, { useImageData: true, skipCompositeImageData: true, skipThumbnail: true });
+      const find = (layers: PsdLayer[]): PsdLayer | undefined => layers.map((l) => (l.text ? l : find(l.children ?? []))).find(Boolean);
+      expect(Math.abs(find(out.children!)!.text!.transform![5]! + CAP * 200 - drawn.bottom), savedBy).toBeLessThan(0.6);
+    }
+  });
+
+  it("breaks the line at Photoshop's soft return", async () => {
+    const mixed = boxText("Hx \u0003HxH", { fontSize: 40, leading: 60, autoLeading: false }, { x: 50, y: 100, w: 700, h: 300 }, { styleRuns: [{ length: 6, style: { fontSize: 40 } }, { length: 1, style: { fontSize: 40, fillColor: { r: 255, g: 0, b: 0 } } }] });
+    const doc = await open(psdWith([boxText("Hx \u0003HxH", { fontSize: 40, leading: 60, autoLeading: false }, { x: 50, y: 100, w: 700, h: 300 }), mixed]));
+    for (const t of texts(doc)) {
+      expect(t.content).toBe("Hx \nHxH");
+      if (t.runs) expect(t.runs.map((r) => r.text).join("")).toBe(t.content);
+      expect(Math.abs((await ink(doc, t.id))!.bottom - (100 + CAP * 40 + 60))).toBeLessThan(0.6);
+    }
+    expect(texts(doc)[1]!.runs).toHaveLength(2);
   });
 
   it("spaces lines by exactly the leading, also when a line mixes sizes or has its own leading", async () => {
@@ -77,13 +118,13 @@ describe.skipIf(!existsSync(SANS) || !existsSync(BOLD))("text lands where Photos
     const mixed = await lines(
       boxText("HH\rHH\rHH", { leading: 62, autoLeading: false }, { x: 50, y: 100, w: 700, h: 500 }, { styleRuns: [{ length: 3, style: { fontSize: 40 } }, { length: 3, style: { fontSize: 52 } }, { length: 3, style: { fontSize: 40 } }] }),
     );
-    for (const { bottoms } of [even, mixed]) [0, 62, 124].forEach((dy, i) => expect(Math.abs(bottoms[i]! - (100 + D * 40 + dy))).toBeLessThan(0.6));
+    for (const { bottoms } of [even, mixed]) [0, 62, 124].forEach((dy, i) => expect(Math.abs(bottoms[i]! - (100 + CAP * 40 + dy))).toBeLessThan(0.6));
     // A big number over a small caption in one text layer, each with its own leading.
     const stat = await lines(
       boxText("H7\rHH\rHH", {}, { x: 50, y: 100, w: 700, h: 500 }, { styleRuns: [{ length: 3, style: { fontSize: 150, leading: 150, autoLeading: false } }, { length: 6, style: { fontSize: 30, leading: 36, autoLeading: false } }] }),
     );
     expect(stat.t.style.size).toBe(150);
-    [0, 36, 72].forEach((dy, i) => expect(Math.abs(stat.bottoms[i]! - (100 + D * 150 + dy))).toBeLessThan(0.6));
+    [0, 36, 72].forEach((dy, i) => expect(Math.abs(stat.bottoms[i]! - (100 + CAP * 150 + dy))).toBeLessThan(0.6));
     // Without a set leading, Photoshop uses 120% of the size.
     const auto = await lines(boxText("HH\rHH", { fontSize: 50, autoLeading: true }, { x: 50, y: 100, w: 700, h: 500 }));
     expect(auto.t.style.leading).toBeUndefined();
