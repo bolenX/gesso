@@ -15,8 +15,10 @@ import type {
   SmartLayer,
   SmartObject,
   TextLayer,
+  TextRun,
+  DisplayRun,
 } from "@gesso/core";
-import { adjustmentAssets, filterAssets, isComputedMask, paintColor } from "@gesso/core";
+import { adjustmentAssets, AUTO_LEADING, displayRuns, filterAssets, isComputedMask, paintColor } from "@gesso/core";
 import { meshVertices } from "./mesh.js";
 import { DISSOLVE, setBlend } from "./blend.js";
 import { blendIfWeights, chokeMask, computeCalculations, computeMask, refineMask } from "./masks.js";
@@ -24,12 +26,13 @@ import { backdropKey, differenceKey, fillHoles, planesOf } from "./matting.js";
 import { seamMap } from "./retouch.js";
 import { boxPlane, gaussBlur, readRaster, writeRaster } from "./cpu.js";
 import { applyFilter, filterReach, type FilterKit } from "./filters.js";
-import type { CanvasKit, Canvas, Font, FontStyle, Image, ImageFilter, Paint, Paragraph, Path, RuntimeEffect, Shader, Surface, Typeface, TypefaceFontProvider } from "canvaskit-wasm";
+import type { CanvasKit, Canvas, Font, FontStyle, Image, ImageFilter, LineMetrics, Paint, Paragraph, Path, RuntimeEffect, Shader, Surface, Typeface, TypefaceFontProvider } from "canvaskit-wasm";
 import sharp from "sharp";
 import { applyAdjustment, parseCube, type Lut3D } from "./adjust.js";
 import { defaultAssetLoader, loadAsset, type AssetLoader } from "./assets.js";
 import { fontFor, loadFonts, type FontChoice, type LoadedFont } from "./docFonts.js";
 import { loadCanvasKit } from "./canvaskit.js";
+import { letterHeight } from "./letterHeight.js";
 import { resolveFrame, type Box } from "./layout.js";
 import { rectToQuad, type Point } from "./perspective.js";
 
@@ -80,8 +83,12 @@ export type LayerPart = {
   mask?: Uint8Array;
   /** Font size after shrink-to-fit, for text layers. */
   fontSize?: number;
-  /** Laid-out lines of a text layer: UTF-16 ranges of content, with x and baseline in artboard units. */
+  /** Laid-out lines of a text layer: UTF-16 ranges of the text as drawn (displayRuns), with x and baseline in artboard units. */
   lines?: TextLine[];
+  /** Where Photoshop would set the first baseline below the top of a text box: the height of the first line's "d". */
+  firstAscent?: number;
+  /** The bottom of the last line's descenders, in artboard units. */
+  textBottom?: number;
   /** Corner pin in artboard pixels (TL, TR, BR, BL), for smart layers and distorted layers. Includes any rotation. */
   quad?: Array<[number, number]>;
   /** The layer's own box before any distortion (quad or warp), in artboard pixels. */
@@ -133,6 +140,29 @@ export function compose(m: Affine | undefined, n: Affine | undefined): Affine | 
 export function transformPoint(m: Affine | undefined, x: number, y: number): [number, number] {
   return m ? [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]] : [x, y];
 }
+/** Where a line's baseline is drawn. Line metrics report it before rounding, up to a pixel away. */
+function drawnBaseline(para: Paragraph, line: number): number {
+  const metrics = para.getLineMetrics();
+  const shaped = para.getShapedLines();
+  return (shaped.length === metrics.length ? shaped[line]?.baseline : undefined) ?? metrics[line]!.baseline;
+}
+
+/** Text laid out in lines, with positions from the top left of where it's drawn. */
+type TextLayout = {
+  /** The widest line. */
+  width: number;
+  /** From the top to the last line's descenders. */
+  height: number;
+  /** The height the box must have for the text to count as fitting. */
+  needs: number;
+  /** The width the lines were aligned in. */
+  layoutWidth: number;
+  /** Where point text hangs from its box: 0 the left edge, 0.5 the middle, 1 the right edge. */
+  hang: number;
+  lines: TextLine[];
+  draw(c: Canvas, x: number, y: number): void;
+  delete(): void;
+};
 export type TextLine = { start: number; end: number; left: number; baseline: number };
 export type LayerParts = { width: number; height: number; parts: Map<string, LayerPart>; warnings: string[] };
 
@@ -398,7 +428,7 @@ class Compositor {
   /** While compositing one layer: the area it and its effects can touch. Draws outside are skipped. */
   private reach: [number, number, number, number] | undefined;
   private fittedSizes = new Map<string, number>();
-  private textLines = new Map<string, TextLine[]>();
+  private textLines = new Map<string, { lines: TextLine[]; firstAscent: number; textBottom: number }>();
 
   constructor(
     private ck: CanvasKit,
@@ -442,8 +472,7 @@ class Compositor {
           }
           const fitted = this.fittedSizes.get(layer.id);
           if (fitted !== undefined) part.fontSize = fitted;
-          const lines = this.textLines.get(layer.id);
-          if (lines) part.lines = lines;
+          Object.assign(part, this.textLines.get(layer.id));
           if (layer.type === "smart") {
             const b = part.box;
             part.quad = layer.quad
@@ -1489,27 +1518,30 @@ class Compositor {
     const fixedHeight = "anchor" in layer.frame ? layer.frame.h !== undefined : true;
 
     let size = style.size;
-    let para = this.paragraph(layer, size, area?.w);
+    let laid = this.layoutText(layer, size, area?.w);
     if (area && layer.box?.kind === "area" && layer.box.shrinkToFit && fixedHeight) {
       const min = layer.box.minSize ?? Math.min(8, size);
-      while (para.getHeight() > area.h && size > min) {
-        para.delete();
+      while (laid.height > area.h && size > min) {
+        laid.delete();
         size = Math.max(min, size - 1);
-        para = this.paragraph(layer, size, area.w);
+        laid = this.layoutText(layer, size, area.w);
       }
     }
-    const measured = { w: Math.ceil(para.getMaxIntrinsicWidth()), h: Math.ceil(para.getHeight()) };
+    const measured = { w: Math.ceil(laid.width), h: Math.ceil(laid.height) };
     const box = isArea
       ? resolveFrame(layer.frame, parent, fixedHeight ? {} : { h: measured.h })
       : resolveFrame(layer.frame, parent, measured);
-    if (fixedHeight && para.getHeight() > box.h + 0.5) this.warnings.push(`text "${layer.id}" overflows its box`);
+    if (fixedHeight && laid.needs > box.h + 0.5) this.warnings.push(`text "${layer.id}" overflows its box`);
+    // Point text hangs from its anchor: the left, middle or right of its box.
+    const x = isArea ? box.x : box.x + (box.w - laid.layoutWidth) * laid.hang;
 
-    this.drawScaled(canvas, (c) => c.drawParagraph(para, box.x, box.y));
-    this.textLines.set(
-      layer.id,
-      para.getLineMetrics().map((m) => ({ start: m.startIndex, end: m.endExcludingWhitespaces, left: box.x + m.left, baseline: box.y + m.baseline })),
-    );
-    para.delete();
+    this.drawScaled(canvas, (c) => laid.draw(c, x, box.y));
+    this.textLines.set(layer.id, {
+      lines: laid.lines.map((l) => ({ start: l.start, end: l.end, left: x + l.left, baseline: box.y + l.baseline })),
+      firstAscent: this.firstAscent(layer, size, laid.lines[0]),
+      textBottom: box.y + laid.height,
+    });
+    laid.delete();
     this.fittedSizes.set(layer.id, size);
     return box;
   }
@@ -1526,7 +1558,7 @@ class Compositor {
     path.offset(box.x, box.y);
     const contours = new ck.ContourMeasureIter(path, false, 1);
     const contour = contours.next();
-    const runs = layer.runs ?? [{ text: layer.content }];
+    const runs = displayRuns(layer) ?? [{ text: layer.content }];
     // Measure every character with its own run's font and size.
     const glyphs: Array<{ id: number; width: number; font: Font; fill: GessoPaint }> = [];
     for (const run of runs) {
@@ -1603,38 +1635,141 @@ class Compositor {
     return font;
   }
 
-  private paragraph(layer: TextLayer, size: number, width: number | undefined): Paragraph {
+  /**
+   * Text laid out in lines, ready to draw. Gesso's own layout is one paragraph. With a first baseline set,
+   * the paragraph only decides the line breaks, and each line is placed on its own: the first by that
+   * setting, every next one a leading further down, as Photoshop does.
+   */
+  private layoutText(layer: TextLayer, size: number, width: number | undefined): TextLayout {
+    const { style } = layer;
+    const runs = displayRuns(layer);
+    const first = layer.box?.firstBaseline ?? "half-leading";
+    const placed = first !== "half-leading";
+    const align = style.align ?? "start";
+    const hang = align === "center" ? 0.5 : (align === "end") !== (layer.direction === "rtl") ? 1 : 0;
+    const para = this.paragraph(layer, size, runs, { leading: !placed });
+    para.layout(width ?? 1e6);
+    const natural = para.getMaxIntrinsicWidth();
+    // Aligned within its own width: point text has no box to align in.
+    const layoutWidth = width ?? (hang ? Math.ceil(natural) + 1 : 1e6);
+    if (width === undefined && hang) para.layout(layoutWidth);
+    const metrics = para.getLineMetrics();
+    if (!placed) {
+      return {
+        width: natural,
+        height: para.getHeight(),
+        needs: para.getHeight(),
+        layoutWidth,
+        hang,
+        lines: metrics.map((m, i) => ({ start: m.startIndex, end: m.endExcludingWhitespaces, left: m.left, baseline: drawnBaseline(para, i) })),
+        draw: (c, x, y) => c.drawParagraph(para, x, y),
+        delete: () => para.delete(),
+      };
+    }
+
+    const pieces: DisplayRun[] = runs ?? [{ text: layer.content }];
+    const k = size / style.size;
+    const slice = (from: number, to: number) => {
+      let at = 0;
+      return pieces.flatMap((run) => {
+        const [s, e] = [Math.max(from, at) - at, Math.min(to, at + run.text.length) - at];
+        at += run.text.length;
+        return s < e ? [{ ...run, text: run.text.slice(s, e) }] : [];
+      });
+    };
+    const leadingOf = (line: LineMetrics) => {
+      const on = slice(line.startIndex, Math.max(line.endIncludingNewline, line.startIndex + 1));
+      return Math.max(...(on.length ? on : pieces.slice(-1)).map((r) => r.leading ?? style.leading ?? (r.lineSize ?? r.size ?? style.size) * AUTO_LEADING)) * k;
+    };
+    let baseline = typeof first === "number" ? first : this.firstAscent(layer, size, metrics[0] && { start: metrics[0].startIndex, end: metrics[0].endExcludingWhitespaces });
+    const lines = metrics.map((m, i) => {
+      if (i) baseline += leadingOf(m);
+      return { start: m.startIndex, end: m.endExcludingWhitespaces, left: m.left, baseline };
+    });
+    const drawn = metrics.flatMap((m, i) => {
+      const on = slice(m.startIndex, m.endExcludingWhitespaces);
+      if (!on.length) return [];
+      const build = (wordSpacing = 0) => {
+        const line = this.paragraph(layer, size, on, { leading: false, single: true, wordSpacing });
+        line.layout(1e6);
+        return line;
+      };
+      let line = build();
+      const gaps = on.reduce((n, r) => n + (r.text.match(/ /g)?.length ?? 0), 0);
+      if (align === "justify" && width !== undefined && gaps && !m.isHardBreak && i < metrics.length - 1) {
+        const spare = width - line.getMaxIntrinsicWidth();
+        line.delete();
+        line = build(spare / gaps);
+      }
+      return [{ line, left: lines[i]!.left, top: lines[i]!.baseline - drawnBaseline(line, 0) }];
+    });
+    para.delete();
+    return {
+      width: natural,
+      height: baseline + (metrics.at(-1)?.descent ?? 0),
+      needs: baseline,
+      layoutWidth,
+      hang,
+      lines,
+      draw: (c, x, y) => drawn.forEach((d) => c.drawParagraph(d.line, x + d.left, y + d.top)),
+      delete: () => drawn.forEach((d) => d.line.delete()),
+    };
+  }
+
+  /** How far Photoshop sets the first baseline below the top of a text box: the tallest "d" on the first line. */
+  private firstAscent(layer: TextLayer, size: number, line: { start: number; end: number } | undefined): number {
+    const { style } = layer;
+    const k = size / style.size;
+    let at = 0;
+    const heights = ((displayRuns(layer) ?? [{ text: layer.content }]) as DisplayRun[]).flatMap((run) => {
+      const from = at;
+      at += run.text.length;
+      if (from > 0 && from >= Math.max(line?.end ?? 0, 1)) return [];
+      const font = fontFor(this.res.faces, run.font ?? style.font, run.weight ?? style.weight)?.font ?? this.res.faces[0];
+      return [(font ? letterHeight(this.ck, font.bytes) : 0.72) * (run.lineSize ?? run.size ?? style.size) * k];
+    });
+    return Math.max(...heights);
+  }
+
+  /** `runs` as one paragraph, or the layer's content when it has none. `single` is one line drawn by itself, from its left edge. */
+  private paragraph(layer: TextLayer, size: number, runs: TextRun[] | undefined, options: { leading: boolean; single?: boolean; wordSpacing?: number }): Paragraph {
     const { ck } = this;
     const { style } = layer;
     const align = { start: ck.TextAlign.Start, center: ck.TextAlign.Center, end: ck.TextAlign.End, justify: ck.TextAlign.Justify };
     if (style.fill && typeof style.fill !== "string") {
-      this.warnings.push(`text "${layer.id}": gradient fills on text are not rendered yet; using its first colour`);
+      const warning = `text "${layer.id}": gradient fills on text are not rendered yet; using its first colour`;
+      if (!this.warnings.includes(warning)) this.warnings.push(warning);
     }
     const fill = style.fill === undefined ? "#000000" : paintColor(style.fill);
+    const spacing = options.wordSpacing ? { wordSpacing: options.wordSpacing } : {};
+    const height = (leading: number | undefined, fontSize: number) => (options.leading && leading ? { heightMultiplier: leading / fontSize, halfLeading: true } : {});
     const paraStyle = new ck.ParagraphStyle({
-      textAlign: align[style.align ?? "start"],
+      textAlign: options.single ? ck.TextAlign.Left : align[style.align ?? "start"],
       textDirection: layer.direction === "rtl" ? ck.TextDirection.RTL : ck.TextDirection.LTR,
       textStyle: {
         color: this.color(fill),
         ...this.textFont(layer, style.font, style.weight),
         fontSize: size,
         letterSpacing: ((style.tracking ?? 0) / 1000) * size,
-        ...(style.leading ? { heightMultiplier: style.leading / size, halfLeading: true } : {}),
+        ...height(style.leading, size),
+        ...spacing,
       },
     });
     const builder = ck.ParagraphBuilder.MakeFromFontProvider(paraStyle, this.res.fonts);
-    if (layer.runs) {
+    if (runs) {
       // Run sizes shrink with the layer when it shrinks to fit.
       const k = size / style.size;
-      for (const run of layer.runs) {
+      for (const run of runs) {
         const runSize = (run.size ?? style.size) * k;
+        const leading = run.leading ?? style.leading;
         builder.pushStyle(
           new ck.TextStyle({
             color: this.color(run.fill ?? fill),
             ...this.textFont(layer, run.font ?? style.font, run.weight ?? style.weight),
             fontSize: runSize,
             letterSpacing: ((run.tracking ?? style.tracking ?? 0) / 1000) * runSize,
-            ...(style.leading ? { heightMultiplier: (style.leading * k) / runSize, halfLeading: true } : {}),
+            ...height(leading && leading * k, runSize),
+            ...spacing,
           }),
         );
         builder.addText(run.text);
@@ -1645,7 +1780,6 @@ class Compositor {
     }
     const para = builder.build();
     builder.delete();
-    para.layout(width ?? 1e6);
     return para;
   }
 

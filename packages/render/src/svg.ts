@@ -1,5 +1,5 @@
 import type { Artboard, Doc, Layer, Paint } from "@gesso/core";
-import { isComputedMask, isKeyMask, isStandardBlend, paintColor } from "@gesso/core";
+import { displayRuns, isComputedMask, isKeyMask, isStandardBlend, paintColor } from "@gesso/core";
 import sharp from "sharp";
 import { defaultAssetLoader, type AssetLoader } from "./assets.js";
 import { fontFor, loadFonts, type LoadedFont } from "./docFonts.js";
@@ -218,14 +218,14 @@ function text(layer: Extract<Layer, { type: "text" }>, part: LayerPart, ctx: Ctx
     ];
     return a.length ? `<tspan ${a.join(" ")}>${esc(piece)}</tspan>` : esc(piece);
   };
-  // Run boundaries as UTF-16 offsets into content.
-  const runs = layer.runs ?? [{ text: layer.content }];
+  // Run boundaries as UTF-16 offsets into the text as drawn.
+  const runs = displayRuns(layer) ?? [{ text: layer.content }];
   const spans = (from: number, to: number) => {
     let at = 0;
     const out: string[] = [];
     for (const run of runs) {
       const [s, e] = [Math.max(from, at), Math.min(to, at + run.text.length)];
-      if (s < e) out.push(runSpan(run, layer.content.slice(s, e)));
+      if (s < e) out.push(runSpan(run, run.text.slice(s - at, e - at)));
       at += run.text.length;
     }
     return out.join("");
@@ -238,7 +238,7 @@ function text(layer: Extract<Layer, { type: "text" }>, part: LayerPart, ctx: Ctx
     const align = style.align ?? "start";
     const anchor = align === "center" ? "middle" : align === "end" ? "end" : "start";
     const offset = align === "center" ? "50%" : align === "end" ? "100%" : num(layer.path.offset ?? 0);
-    return `<text ${attrs.join(" ")} text-anchor="${anchor}"><textPath href="#${id}" startOffset="${offset}">${spans(0, layer.content.length)}</textPath></text>`;
+    return `<text ${attrs.join(" ")} text-anchor="${anchor}"><textPath href="#${id}" startOffset="${offset}">${spans(0, Infinity)}</textPath></text>`;
   }
   const lines = (part.lines ?? []).map(
     (line) => `<tspan x="${num(line.left)}" y="${num(line.baseline)}">${spans(line.start, line.end)}</tspan>`,

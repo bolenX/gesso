@@ -189,8 +189,12 @@ it("keeps rotated text and shapes live", async () => {
   if (text) {
     const [a, b, c, d, e, f] = text.text!.transform!;
     expect([a, b, c, d].map((v) => +v.toFixed(3))).toEqual([0.866, 0.5, -0.5, 0.866]);
-    // The box's top-left corner, turned 30° around the box centre (50, 50).
-    expect([+e.toFixed(1), +f.toFixed(1)]).toEqual([29.0, 26.3]);
+    // The box's left edge, turned 30° around the box centre (50, 50): Photoshop's box starts one "d" height
+    // above the first baseline, a few px below Gesso's, so the letters land in the same place.
+    const down = (v: number, dx: number, dy: number) => v - (50 - 30 * dx - 10 * dy);
+    const top = down(e!, Math.cos(Math.PI / 6), -0.5) / -0.5;
+    expect(top).toBeCloseTo(down(f!, 0.5, Math.cos(Math.PI / 6)) / Math.cos(Math.PI / 6), 3);
+    expect(top).toBeCloseTo(19 - (1556 / 2048) * 20, 1);
   }
 });
 

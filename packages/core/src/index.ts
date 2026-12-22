@@ -11,3 +11,4 @@ export { GENERATOR, GESSO_URL, GESSO_VERSION, xmpPacket } from "./brand.js";
 export { docIssues, layerIssues, LAYER_TYPES, normalizeDoc, normalizeLayer } from "./explain.js";
 export { withBleed } from "./print.js";
 export { closestFonts, fontsUsed, matchFont, resolveFont, type FontMatch, type FontNames, type FontUse } from "./fonts.js";
+export { AUTO_LEADING, displayRuns, SMALL_CAPS, type DisplayRun } from "./text.js";

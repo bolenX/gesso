@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { adjustmentAssets, xmpPacket, type AdjustmentLayer, type Artboard, type BlendMode, paintColor, type Doc, type Effect, type Layer, type Paint, type Shape, type TextLayer } from "@gesso/core";
+import { adjustmentAssets, displayRuns, xmpPacket, type AdjustmentLayer, type Artboard, type BlendMode, paintColor, type Doc, type Effect, type Layer, type Paint, type Shape, type TextLayer, type TextRun } from "@gesso/core";
 import { compose, defaultAssetLoader, fontFor, loadFonts, postscriptName, renderArtboard, renderLayerParts, transformPoint, type Affine, type AssetLoader, type Box, type Backdrop, type LayerPart, type LoadedFont, type Rendered } from "@gesso/render";
 import {
   writePsdUint8Array,
@@ -444,29 +444,66 @@ function maskData(mask: Uint8Array, ctx: Ctx): PsdLayer["mask"] {
   return { left: ctx.ox, top: ctx.oy, right: ctx.ox + width, bottom: ctx.oy + height, defaultColor: 0, imageData: { width, height, data } };
 }
 
+const FONT_CAPS = { none: 0, small: 1, all: 2 } as const;
+
 function psdText(layer: TextLayer, part: LayerPart, ctx: Ctx): NonNullable<PsdLayer["text"]> {
   const { style } = layer;
-  const box = offset(part.box, ctx);
   const size = part.fontSize ?? style.size;
   const fill = style.fill === undefined ? "#000000" : paintColor(style.fill);
+  const align = style.align ?? "start";
   const justification = { start: "left", center: "center", end: "right", justify: "justify-left" } as const;
   const area = layer.box?.kind !== "point";
   if (layer.direction === "rtl") ctx.warnings.push(`text "${layer.id}": RTL paragraph direction is not written to PSD yet`);
+  const first = part.lines?.[0];
+  const baseline = first ? first.baseline - part.box.y : size * 0.8;
+  // Photoshop measures the first baseline from the top of the box itself, so the box goes where that lands on Gesso's.
+  const top = area && first ? baseline - (part.firstAscent ?? 0) : 0;
+  const height = Math.max(part.box.h - top, (part.textBottom ?? part.box.y) - part.box.y - top);
+  const anchor = align === "center" ? part.box.w / 2 : align === "end" ? part.box.w : 0;
+  const { leading, runs } = psdLeading(layer, part, size / style.size);
   return {
     text: layer.content.replace(/\n/g, "\r"),
-    transform: textTransform(part, area ? 0 : size * 0.8, ctx),
+    transform: area ? textTransform(part, 0, top, ctx) : textTransform(part, anchor, baseline, ctx),
     shapeType: area ? "box" : "point",
-    ...(area ? { boxBounds: [0, 0, box.w, box.h] } : {}),
+    ...(area ? { boxBounds: [0, 0, part.box.w, height] } : {}),
     style: {
       ...psdFont(style.font, style.weight, ctx),
       fontSize: size,
       fillColor: rgb(fill),
       tracking: style.tracking ?? 0,
-      ...(style.leading ? { leading: style.leading, autoLeading: false } : { autoLeading: true }),
+      ...(leading ? { leading, autoLeading: false } : { autoLeading: true }),
+      ...(style.caps ? { fontCaps: FONT_CAPS[style.caps] } : {}),
     },
-    paragraphStyle: { justification: justification[style.align ?? "start"] },
-    ...(layer.runs ? { styleRuns: textRuns(layer, size, ctx) } : {}),
+    paragraphStyle: { justification: justification[align] },
+    ...(runs ? { styleRuns: textRuns(layer, runs, size, ctx) } : {}),
   };
+}
+
+/**
+ * The leading Photoshop needs to space the lines as Gesso drew them. Text placed Photoshop's way keeps its own
+ * settings. Gesso's own layout has other line heights, so the drawn spacing is written, per line when it varies.
+ */
+function psdLeading(layer: TextLayer, part: LayerPart, k: number): { leading?: number | undefined; runs?: TextRun[] | undefined } {
+  const { style, runs } = layer;
+  if ((layer.box?.firstBaseline ?? "half-leading") !== "half-leading") return { leading: style.leading && style.leading * k, runs };
+  const lines = part.lines ?? [];
+  const steps = lines.slice(1).map((l, i) => l.baseline - lines[i]!.baseline);
+  if (!steps.length) return { leading: style.leading, runs: runs?.map(({ leading: _, ...run }) => run) };
+  const even = steps.every((s) => Math.abs(s - steps[0]!) < 0.05);
+  // Capitals can be longer than the letters they stand for (ß), which shifts where lines start.
+  const sameLength = (displayRuns(layer) ?? []).reduce((n, r) => n + r.text.length, 0) === layer.content.length || !displayRuns(layer);
+  if (even || !sameLength) return { leading: steps[0]!, runs: runs?.map(({ leading: _, ...run }) => run) };
+  const starts = lines.map((l) => l.start);
+  let at = 0;
+  const split = (runs ?? [{ text: layer.content }]).flatMap((run) => {
+    const [from, to] = [at, (at += run.text.length)];
+    const cuts = [from, ...starts.filter((s) => s > from && s < to), to];
+    return cuts.slice(1).map((end, i): TextRun => {
+      const line = Math.max(0, starts.filter((s) => s <= cuts[i]!).length - 1);
+      return { ...run, text: run.text.slice(cuts[i]! - from, end - from), leading: steps[Math.max(0, line - 1)]! / k };
+    });
+  });
+  return { leading: steps[0]!, runs: split };
 }
 
 function psdAdjustment(adjustment: AdjustmentLayer["adjustment"], ctx: Ctx): PsdAdjustment {
@@ -665,22 +702,22 @@ function psdFont(name: string, weight: number | undefined, ctx: Ctx): { font: { 
 }
 
 /** Mixed styling as Photoshop style runs, sized like the rendered text. */
-function textRuns(layer: TextLayer, size: number, ctx: Ctx): NonNullable<NonNullable<PsdLayer["text"]>["styleRuns"]> {
+function textRuns(layer: TextLayer, runs: TextRun[], size: number, ctx: Ctx): NonNullable<NonNullable<PsdLayer["text"]>["styleRuns"]> {
   const k = size / layer.style.size;
   // A run starts from the layer's style, so it has to switch off a Faux Bold it doesn't share.
   const plain = psdFont(layer.style.font, layer.style.weight, ctx).fauxBold ? { fauxBold: false } : {};
-  return layer.runs!.map((run) => {
-    return {
-      length: run.text.length,
-      style: {
-        ...plain,
-        ...psdFont(run.font ?? layer.style.font, run.weight ?? layer.style.weight, ctx),
-        fontSize: (run.size ?? layer.style.size) * k,
-        ...(run.fill ? { fillColor: rgb(run.fill) } : {}),
-        ...(run.tracking !== undefined ? { tracking: run.tracking } : {}),
-      },
-    };
-  });
+  return runs.map((run) => ({
+    length: run.text.length,
+    style: {
+      ...plain,
+      ...psdFont(run.font ?? layer.style.font, run.weight ?? layer.style.weight, ctx),
+      fontSize: (run.size ?? layer.style.size) * k,
+      ...(run.fill ? { fillColor: rgb(run.fill) } : {}),
+      ...(run.tracking !== undefined ? { tracking: run.tracking } : {}),
+      ...(run.leading !== undefined ? { leading: run.leading * k, autoLeading: false } : {}),
+      ...(run.caps ? { fontCaps: FONT_CAPS[run.caps] } : {}),
+    },
+  }));
 }
 
 /** Gesso effects as Photoshop layer styles, with the same defaults the renderer uses. Spread (choke) is a percentage Photoshop stores as a plain number. */
@@ -827,9 +864,9 @@ function placePoints(points: number[], matrix: Affine | undefined, ctx: Ctx): nu
   return out;
 }
 
-/** Photoshop's text matrix: the layer's rotation, then the text origin (baseline for point text). */
-function textTransform(part: LayerPart, baseline: number, ctx: Ctx): number[] {
-  const [a, b, c, d, e, f] = compose(part.matrix, [1, 0, 0, 1, part.box.x, part.box.y + baseline])!;
+/** Photoshop's text matrix: the layer's rotation, then the text origin within its box (the baseline for point text). */
+function textTransform(part: LayerPart, x: number, y: number, ctx: Ctx): number[] {
+  const [a, b, c, d, e, f] = compose(part.matrix, [1, 0, 0, 1, part.box.x + x, part.box.y + y])!;
   return [a, b, c, d, e + ctx.ox, f + ctx.oy];
 }
 

@@ -532,7 +532,11 @@ export const ShapeLayer = LayerBase.extend({
   stroke: Stroke.optional(),
 });
 
+/** Where a text box's first line sits: see TextLayer.box. */
+const FirstBaseline = z.union([z.enum(["ascent", "half-leading"]), z.number()]);
+
 export const TextStyle = z.object({
+  /** A font asset's family, or its PostScript name, full name, or family with `weight`. */
   font: z.string(),
   size: z.number().positive(),
   weight: z.number().int().min(100).max(900).optional(),
@@ -540,6 +544,8 @@ export const TextStyle = z.object({
   leading: z.number().optional(),
   fill: Paint.optional(),
   align: z.enum(["start", "center", "end", "justify"]).optional(),
+  /** All Caps or Small Caps as a style: the letters in `content` stay as typed. */
+  caps: z.enum(["all", "small"]).optional(),
 });
 
 /** A stretch of text with its own styling; anything left out comes from the layer's style. */
@@ -550,6 +556,10 @@ export const TextRun = z.object({
   weight: z.number().int().min(100).max(900).optional(),
   fill: Color.optional(),
   tracking: z.number().optional(),
+  /** Each line is spaced by the largest leading on it. */
+  leading: z.number().optional(),
+  /** "none" turns the layer's caps off for this stretch. */
+  caps: z.enum(["all", "small", "none"]).optional(),
 });
 
 export const TextLayer = LayerBase.extend({
@@ -563,10 +573,15 @@ export const TextLayer = LayerBase.extend({
   path: z.object({ d: z.string(), offset: z.number().optional() }).optional(),
   /** Mixed styling: the runs' texts, joined, must equal content. */
   runs: z.array(TextRun).min(1).optional(),
+  /**
+   * `firstBaseline` says where the first line sits. "ascent" is Photoshop's way: the baseline is one letter
+   * height (a "d") below the top of the box, whatever the leading, and lines are spaced by exactly the leading.
+   * A number puts the baseline that many px below the top. "half-leading", the default, splits the leading above and below each line.
+   */
   box: z
     .union([
-      z.object({ kind: z.literal("point") }),
-      z.object({ kind: z.literal("area"), shrinkToFit: z.boolean().optional(), minSize: z.number().positive().optional() }),
+      z.object({ kind: z.literal("point"), firstBaseline: FirstBaseline.optional() }),
+      z.object({ kind: z.literal("area"), firstBaseline: FirstBaseline.optional(), shrinkToFit: z.boolean().optional(), minSize: z.number().positive().optional() }),
     ])
     .optional(),
   direction: z.enum(["ltr", "rtl"]).optional(),
@@ -595,6 +610,7 @@ export const SmartLayer = LayerBase.extend({
 export type ImageLayer = z.infer<typeof ImageLayer>;
 export type SmartLayer = z.infer<typeof SmartLayer>;
 export type ShapeLayer = z.infer<typeof ShapeLayer>;
+export type TextRun = z.infer<typeof TextRun>;
 export type TextLayer = z.infer<typeof TextLayer>;
 export type AdjustmentLayer = z.infer<typeof AdjustmentLayer>;
 export type GroupLayer = z.infer<typeof LayerBase> & {
