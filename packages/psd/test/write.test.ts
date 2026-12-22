@@ -108,7 +108,7 @@ describe("writePsd", () => {
     // Composite: the second artboard's area stays transparent, the first is painted.
     const at = (x: number, y: number) => Array.from(psd.imageData!.data.slice((y * 194 + x) * 4, (y * 194 + x) * 4 + 4));
     expect(at(2, 2)[3]).toBe(255);
-    expect(at(120, 50)[3]).toBe(0);
+    expect(at(120, 50), "white between artboards").toEqual([255, 255, 255, 255]);
   });
 
   it("warns that opaque blocks are not written yet", async () => {
@@ -235,7 +235,9 @@ it("writes paths, strokes and gradients as live shape layers", async () => {
   expect((grad!.vectorFill as { opacityStops: Array<{ opacity: number }> }).opacityStops[1]!.opacity).toBeCloseTo(0.5, 1);
   expect(arc!.vectorMask!.paths[0]!.open).toBe(true);
   expect(anchors(arc!).at(-1)).toEqual([50, 80]);
-  expect(glass!.vectorMask).toBeUndefined();
+  // A translucent flat colour stays a live shape, its transparency in the fill opacity.
+  expect(glass!.vectorMask!.paths).toHaveLength(1);
+  expect(glass!.fillOpacity).toBeLessThan(1);
 });
 
 it("turns path cubics into Photoshop knots", () => {

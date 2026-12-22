@@ -3,7 +3,7 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Doc, Layer, TextLayer } from "@gesso/core";
-import { renderArtboard } from "@gesso/render";
+import { renderArtboard, writeSvg } from "@gesso/render";
 import { readPsd, writePsd as writeAgPsd, type Layer as PsdLayer } from "ag-psd";
 import { describe, expect, it } from "vitest";
 import { importPsd, writePsd } from "../src/index.js";
@@ -101,6 +101,8 @@ describe.skipIf(!existsSync(SANS) || !existsSync(BOLD))("text lands where Photos
       { ...boxText("Turned", { fontSize: 60, leading: 70, autoLeading: false }, box), transform: [Math.cos(0.3), Math.sin(0.3), -Math.sin(0.3), Math.cos(0.3), 300, 200] },
       boxText("67%\rof people", {}, box, { styleRuns: [{ length: 4, style: { fontSize: 150, leading: 150, autoLeading: false, font: { name: "DejaVuSans-Bold" } } }, { length: 9, style: { fontSize: 30, leading: 36, autoLeading: false } }] }),
       { ...boxText("Point", { fontSize: 48 }, box), shapeType: "point", transform: [1, 0, 0, 1, 200, 300] },
+      { ...boxText("Tilted", { fontSize: 48 }, box), shapeType: "point", transform: [Math.cos(0.4), Math.sin(0.4), -Math.sin(0.4), Math.cos(0.4), 200, 300], paragraphStyle: { justification: "center" } },
+      boxText("Case kept, straße", { fontSize: 40, leading: 45, autoLeading: false, fontCaps: 2 }, box),
     ];
     const first = await open(psdWith(sources));
     const bytes = (await writePsd(first)).bytes;
@@ -162,5 +164,38 @@ describe.skipIf(!existsSync(SANS) || !existsSync(BOLD))("text lands where Photos
       expect(t.transform![4]).toBeCloseTo(400, 1);
       expect(t.transform![5]).toBeCloseTo(300, 1);
     }
+  });
+
+  it("keeps All Caps and Small Caps as styles, with the letters as typed", async () => {
+    const box = { x: 50, y: 100, w: 700, h: 300 };
+    const doc = await open(
+      psdWith([
+        boxText("Hello", { fontSize: 40, fontCaps: 2 }, box),
+        boxText("HELLO", { fontSize: 40 }, box),
+        boxText("Hello", { fontSize: 40, fontCaps: 1 }, box),
+        boxText("Hello you", {}, box, { styleRuns: [{ length: 6, style: { fontSize: 40, fontCaps: 2 } }, { length: 3, style: { fontSize: 40, fontCaps: 0 } }] }),
+        boxText("HELLO you", { fontSize: 40 }, box),
+      ]),
+    );
+    const [all, typed, small, mixed, plain] = texts(doc) as [TextLayer, TextLayer, TextLayer, TextLayer, TextLayer];
+    expect([all.content, all.style.caps, small.style.caps, mixed.content]).toEqual(["Hello", "all", "small", "Hello you"]);
+    expect(mixed.runs).toEqual([{ text: "Hello " }, { text: "you", caps: "none" }]);
+    // Drawn as capitals: the same picture as the word typed in capitals.
+    expect(await ink(doc, all.id)).toEqual(await ink(doc, typed.id));
+    expect(await ink(doc, mixed.id)).toEqual(await ink(doc, plain.id));
+    // Small capitals sit on the same baseline, no taller than the capital, and narrower than full capitals.
+    const [s, a] = [(await ink(doc, small.id))!, (await ink(doc, all.id))!];
+    expect(s.left).toBe(a.left);
+    expect(Math.abs(s.top - a.top)).toBeLessThan(1.1); // the full-size O rises a little above the H
+    expect(s.right).toBeLessThan(a.right - 10);
+    // And back out as Photoshop's own setting.
+    const psd = readPsd((await writePsd(doc)).bytes, { useImageData: true });
+    const out = psd.children!.flatMap((l) => l.children ?? [l]).filter((l) => l.text).map((l) => l.text!);
+    expect(out.map((t) => t.text)).toEqual(["Hello", "HELLO", "Hello", "Hello you", "HELLO you"]);
+    expect([out[0]!.style!.fontCaps, out[2]!.style!.fontCaps]).toEqual([2, 1]);
+    expect(out[3]!.styleRuns!.map((r) => r.style.fontCaps)).toEqual([2, 0]);
+    // Real text in SVG shows the capitals too.
+    const { svg } = await writeSvg({ ...doc, artboards: [{ ...doc.artboards[0]!, layers: [all] }] }, doc.artboards[0]!.id);
+    expect(svg).toContain(">HELLO<");
   });
 });

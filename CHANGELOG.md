@@ -2,6 +2,22 @@
 
 Versions of `gesso-mcp`, the npm package and Claude Desktop extension. Each version's notes become its GitHub release.
 
+## Unreleased
+
+The first part of letting agents work from a PSD template with Gesso's tools alone: opening a PSD and exporting it again now keeps its fonts, its text positions and its overlays.
+
+- **New fonts work at once.** `font_list` and `psd_import` find a font as soon as it's in the workspace, without a restart.
+- **A font can be named any usual way**: the asset's family, the PostScript name, the full name, the family and style, or the family with a weight. Capitals, spaces and hyphens don't matter. The preview, PSD, SVG and PDF all look names up the same way, and a PSD always gets the font's real PostScript name. Before, only the exact asset name worked and anything else was drawn in another font without stopping.
+- **No more exports in the wrong font.** `canvas_export` and `canvas_batch` refuse when a font is missing. They name it, the text that uses it, the closest fonts there are and how to add it. `allowMissingFonts: true` exports anyway. `canvas_render` still draws the preview but lists missing fonts first.
+- **`font_list` takes `names`**, to check a design's fonts in one call: each is found, with its asset entry, or missing, with the closest matches. A font that's in both the workspace and the system is listed once.
+- **Imported text sits where Photoshop puts it.** It used to be 4 to 27 px too low, depending on size and leading. Imported text boxes now set `firstBaseline: "ascent"`, which places the first line as Photoshop does and spaces lines by exactly the leading. Documents without that setting look the same as before. Exported PSDs place the text box so Photoshop's lines land on Gesso's.
+- **Point text that's centred or right-aligned is visible.** It was drawn far off the canvas.
+- **Text runs can have their own `leading`**, so a large number over a small caption in one text layer survives an import.
+- **All Caps and Small Caps are kept** as `caps: "all"` or `"small"` on a style or a run, drawn as capitals and written back to the PSD. `content` keeps the letters as typed.
+- **Semi-transparent overlays stay live shapes** in a PSD, with the transparency in the layer's fill opacity. When the fill and stroke have different transparency, they become two shapes in a group. Translucent text gets the same treatment.
+- **Gradients can say where they start**: `from: "top"`, `"bottom"`, `"left"` or `"right"` is the side of the first stop. The format guide now also says what `angle` means: 0 is left to right, 90 is bottom to top.
+- **Gaps between artboards are white** in a PSD's flattened preview, where some programs showed black.
+
 ## 0.15.0 (2026-12-21)
 
 0.15.0 adds a film poster skill and makes hosted servers keep room for fonts: exported PSDs are removed after 24 hours, every PSD export says so, and a full workspace now explains itself instead of failing with a bare error. 0.14.0 never reached npm, so this is also the first npm release with 0.14.0's changes: every filter in Photoshop's Filter menu, and Gesso as a plugin (see 0.14.0 in CHANGELOG.md).

@@ -50,13 +50,24 @@ export const MeshGradient = z
     }
   });
 
+/** The side of the box a gradient's first stop sits on. */
+const GradientFrom = z.enum(["top", "bottom", "left", "right"]);
+
 export const Paint = z.union([
   Color,
-  z.object({
-    kind: z.literal("linear-gradient"),
-    angle: z.number(),
-    stops: z.array(GradientStop).min(2),
-  }),
+  z
+    .object({
+      kind: z.literal("linear-gradient"),
+      /** Degrees, as in Photoshop: 0 runs left to right, 90 bottom to top, so at 90 the first stop is at the bottom. */
+      angle: z.number().optional(),
+      /** The same said as a side: "top" puts the first stop at the top. Give this or angle. */
+      from: GradientFrom.optional(),
+      stops: z.array(GradientStop).min(2),
+    })
+    .superRefine((g, ctx) => {
+      if (g.angle === undefined && g.from === undefined) ctx.addIssue({ code: "custom", message: 'a linear gradient needs "angle" (0 = left to right, 90 = bottom to top) or "from" (the side its first stop is on)', path: ["angle"] });
+      if (g.angle !== undefined && g.from !== undefined) ctx.addIssue({ code: "custom", message: 'give a gradient "angle" or "from", not both', path: ["from"] });
+    }),
   z.object({
     kind: z.literal("radial-gradient"),
     stops: z.array(GradientStop).min(2),
@@ -64,6 +75,11 @@ export const Paint = z.union([
   MeshGradient,
 ]);
 export type Paint = z.infer<typeof Paint>;
+
+/** A linear gradient's angle, whichever way its direction was given. */
+export function gradientAngle(gradient: { angle?: number | undefined; from?: z.infer<typeof GradientFrom> | undefined }, fallback = 90): number {
+  return gradient.from ? { left: 0, bottom: 90, right: 180, top: -90 }[gradient.from] : (gradient.angle ?? fallback);
+}
 
 /** A representative flat colour for a paint, where only one colour fits (text in PSD, fallbacks). */
 export function paintColor(paint: Paint): string {
@@ -440,7 +456,9 @@ export const Effect = z.discriminatedUnion("kind", [
     /** A gradient over the layer's pixels, aligned to its box. */
     kind: z.literal("gradient-overlay"),
     stops: z.array(GradientStop).min(2),
+    /** As on a gradient fill; `from` wins when both are given. */
     angle: z.number().optional(),
+    from: GradientFrom.optional(),
     style: z.enum(["linear", "radial", "reflected"]).optional(),
     /** Size of the gradient relative to the box, in % (10..150). */
     scale: z.number().min(10).max(150).optional(),

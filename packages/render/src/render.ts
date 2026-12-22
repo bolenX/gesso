@@ -18,7 +18,7 @@ import type {
   TextRun,
   DisplayRun,
 } from "@gesso/core";
-import { adjustmentAssets, AUTO_LEADING, displayRuns, filterAssets, isComputedMask, paintColor } from "@gesso/core";
+import { adjustmentAssets, AUTO_LEADING, displayRuns, gradientAngle, filterAssets, isComputedMask, paintColor } from "@gesso/core";
 import { meshVertices } from "./mesh.js";
 import { DISSOLVE, setBlend } from "./blend.js";
 import { blendIfWeights, chokeMask, computeCalculations, computeMask, refineMask } from "./masks.js";
@@ -1128,7 +1128,7 @@ class Compositor {
     let stops = e.reverse ? e.stops.map((st) => ({ offset: 1 - st.offset, color: st.color })).reverse() : e.stops;
     // Reflected: the gradient runs out from the middle both ways.
     if (e.style === "reflected") stops = [...stops.map((st) => ({ offset: 0.5 - st.offset / 2, color: st.color })).reverse(), ...stops.map((st) => ({ offset: 0.5 + st.offset / 2, color: st.color }))];
-    const paint = this.paint(e.style === "radial" ? { kind: "radial-gradient", stops } : { kind: "linear-gradient", angle: e.angle ?? 90, stops }, at);
+    const paint = this.paint(e.style === "radial" ? { kind: "radial-gradient", stops } : { kind: "linear-gradient", angle: gradientAngle(e), stops }, at);
     const s = this.surface();
     this.drawScaled(s.getCanvas(), (c) => c.drawRect(this.ck.XYWHRect(0, 0, this.width / this.scale, this.height / this.scale), paint));
     paint.delete();
@@ -2181,7 +2181,7 @@ class Compositor {
     const cy = box.y + box.h / 2;
     if (paint.kind === "linear-gradient") {
       // Photoshop angles: 0° runs left to right, 90° bottom to top.
-      const a = (paint.angle * Math.PI) / 180;
+      const a = (gradientAngle(paint) * Math.PI) / 180;
       const dx = Math.cos(a);
       const dy = -Math.sin(a);
       const half = (Math.abs(box.w * dx) + Math.abs(box.h * dy)) / 2;

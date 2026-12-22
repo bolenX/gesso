@@ -1,5 +1,5 @@
 import type { Artboard, Doc, Layer, Paint } from "@gesso/core";
-import { displayRuns, isComputedMask, isKeyMask, isStandardBlend, paintColor } from "@gesso/core";
+import { displayRuns, gradientAngle, isComputedMask, isKeyMask, isStandardBlend, paintColor } from "@gesso/core";
 import sharp from "sharp";
 import { defaultAssetLoader, type AssetLoader } from "./assets.js";
 import { fontFor, loadFonts, type LoadedFont } from "./docFonts.js";
@@ -273,7 +273,7 @@ function paintRef(paint: Paint, box: Box, ctx: Ctx): string {
   const [cx, cy] = [box.x + box.w / 2, box.y + box.h / 2];
   if (paint.kind === "linear-gradient") {
     // Same geometry as the renderer: 0° runs left to right, 90° bottom to top.
-    const a = (paint.angle * Math.PI) / 180;
+    const a = (gradientAngle(paint) * Math.PI) / 180;
     const [dx, dy] = [Math.cos(a), -Math.sin(a)];
     const half = (Math.abs(box.w * dx) + Math.abs(box.h * dy)) / 2;
     ctx.defs.push(
