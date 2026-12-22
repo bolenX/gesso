@@ -102,7 +102,7 @@ describe("production tools", () => {
 
     const text: Doc = { id: "card", revision: 0, assets: {}, artboards: [{ id: "a", name: "A", frame: { x: 0, y: 0, w: 40, h: 20 }, layers: [{ id: "label", name: "label", type: "text", content: "x", style: { font: "Nope", size: 10 }, frame: { x: 0, y: 0, w: 40, h: 20 } }] }] } as Doc;
     await call(client, "canvas_create", { doc: text });
-    const rows = await call(client, "canvas_batch", { doc: "card", rows: [{ name: "one", label: "First" }, { name: "two", label: "Second" }], outDir: "cards", format: "png" });
+    const rows = await call(client, "canvas_batch", { doc: "card", rows: [{ name: "one", label: "First" }, { name: "two", label: "Second" }], outDir: "cards", format: "png", allowMissingFonts: true });
     expect(rows.data.files.map((f: { path: string }) => f.path.split("/").pop())).toEqual(["one.png", "two.png"]);
   });
 

@@ -10,3 +10,4 @@ export { DocHistory, isConflict, type Conflict, type Revision, type SavedHistory
 export { GENERATOR, GESSO_URL, GESSO_VERSION, xmpPacket } from "./brand.js";
 export { docIssues, layerIssues, LAYER_TYPES, normalizeDoc, normalizeLayer } from "./explain.js";
 export { withBleed } from "./print.js";
+export { closestFonts, fontsUsed, matchFont, resolveFont, type FontMatch, type FontNames, type FontUse } from "./fonts.js";

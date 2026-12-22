@@ -2,7 +2,7 @@ import { PRESETS, withBleed, type Doc } from "@gesso/core";
 import PDFDocument from "pdfkit";
 import SVGtoPDF from "svg-to-pdfkit";
 import { defaultAssetLoader, type AssetLoader } from "./assets.js";
-import { extractFace } from "./fonts.js";
+import { loadFonts } from "./docFonts.js";
 import { writeSvg } from "./svg.js";
 
 // PDF export: each artboard becomes a page, drawn from its SVG so shapes and gradients stay
@@ -37,17 +37,18 @@ export async function writePdf(doc: Doc, options: PdfOptions = {}): Promise<PdfR
   pdf.on("data", (c: Buffer) => chunks.push(c));
   const done = new Promise<void>((resolve) => pdf.on("end", () => resolve()));
 
-  // Fonts go to PDFKit directly (subset and embedded), named by family for the SVG text.
+  // Fonts go to PDFKit directly (subset and embedded), under the names the SVG text uses.
   const families = new Set<string>();
-  for (const asset of Object.values(doc.assets)) {
-    if (asset.kind !== "font" || !asset.family || families.has(asset.family)) continue;
+  const { fonts, failed } = await loadFonts(doc, loader);
+  for (const font of fonts) {
     try {
-      pdf.registerFont(asset.family, Buffer.from(extractFace(await loader(asset), asset.face ?? 0)));
-      families.add(asset.family);
+      pdf.registerFont(font.label, Buffer.from(font.bytes));
+      families.add(font.label);
     } catch (err) {
-      warnings.push(`font "${asset.family}" couldn't be embedded: ${(err as Error).message}`);
+      warnings.push(`font "${font.label}" couldn't be embedded: ${(err as Error).message}`);
     }
   }
+  for (const f of failed) warnings.push(`font "${f.family}" couldn't be embedded: ${f.message}`);
 
   const boards = options.artboards ? doc.artboards.filter((a) => options.artboards!.includes(a.id)) : doc.artboards;
   for (const artboard of boards) {

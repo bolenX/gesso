@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { adjustmentAssets, xmpPacket, type AdjustmentLayer, type Artboard, type BlendMode, paintColor, type Doc, type Effect, type Layer, type Paint, type Shape, type TextLayer } from "@gesso/core";
-import { compose, defaultAssetLoader, renderArtboard, renderLayerParts, transformPoint, type Affine, type AssetLoader, type Box, type Backdrop, type LayerPart, type Rendered } from "@gesso/render";
+import { compose, defaultAssetLoader, fontFor, loadFonts, postscriptName, renderArtboard, renderLayerParts, transformPoint, type Affine, type AssetLoader, type Box, type Backdrop, type LayerPart, type LoadedFont, type Rendered } from "@gesso/render";
 import {
   writePsdUint8Array,
   type AdjustmentLayer as PsdAdjustment,
@@ -57,6 +57,8 @@ export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdR
     if (asset) luts.set(id, await (options.loader ?? defaultAssetLoader())(asset));
   }
 
+  const { fonts } = await loadFonts(doc, options.loader);
+
   // Each placed symbol is written once as an embedded PSD.
   const linkedFiles: LinkedFile[] = [];
   const symbolFiles = new Map<string, string>();
@@ -95,7 +97,7 @@ export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdR
     const { parts, width: artboardWidth, warnings: w } = await renderLayerParts(doc, artboard.id, { ...(options.loader ? { loader: options.loader } : {}), ...(rendered.masks?.size ? { masks: rendered.masks } : {}) });
     warnings.push(...w.map((msg) => `${artboard.id}: ${msg}`));
     const embedded = await embedLayers(doc, artboard, parts, ox, oy, options, linkedFiles, warnings);
-    const ctx: Ctx = { doc, parts, ox, oy, width: artboardWidth, warnings, symbolFiles, artboard: artboard.id, luts, embedded };
+    const ctx: Ctx = { doc, parts, ox, oy, width: artboardWidth, warnings, symbolFiles, artboard: artboard.id, luts, fonts, embedded };
 
     const ctxBackdrops = rendered.backdrops ?? new Map();
     ctx.backdrops = ctxBackdrops;
@@ -144,6 +146,8 @@ type Ctx = {
   backdrops?: Map<string, Backdrop>;
   /** .cube files for Color Lookup layers, by asset id; Photoshop keeps the LUT inside the layer. */
   luts: Map<string, Uint8Array>;
+  /** The document's fonts, for the names Photoshop finds them by. */
+  fonts: LoadedFont[];
   /** Layers written as smart objects (live smart filters, or a corner pin), by layer id. */
   embedded: Map<string, Placed>;
 };
@@ -444,7 +448,6 @@ function psdText(layer: TextLayer, part: LayerPart, ctx: Ctx): NonNullable<PsdLa
   const { style } = layer;
   const box = offset(part.box, ctx);
   const size = part.fontSize ?? style.size;
-  const font = Object.values(ctx.doc.assets).find((a) => a.kind === "font" && a.family === style.font);
   const fill = style.fill === undefined ? "#000000" : paintColor(style.fill);
   const justification = { start: "left", center: "center", end: "right", justify: "justify-left" } as const;
   const area = layer.box?.kind !== "point";
@@ -455,12 +458,11 @@ function psdText(layer: TextLayer, part: LayerPart, ctx: Ctx): NonNullable<PsdLa
     shapeType: area ? "box" : "point",
     ...(area ? { boxBounds: [0, 0, box.w, box.h] } : {}),
     style: {
-      font: { name: font?.postscriptName ?? style.font.replace(/\s+/g, "") },
+      ...psdFont(style.font, style.weight, ctx),
       fontSize: size,
       fillColor: rgb(fill),
       tracking: style.tracking ?? 0,
       ...(style.leading ? { leading: style.leading, autoLeading: false } : { autoLeading: true }),
-      ...((style.weight ?? 400) >= 600 && !font?.postscriptName ? { fauxBold: true } : {}),
     },
     paragraphStyle: { justification: justification[style.align ?? "start"] },
     ...(layer.runs ? { styleRuns: textRuns(layer, size, ctx) } : {}),
@@ -655,22 +657,27 @@ function vectorShape(layer: Extract<Layer, { type: "shape" }>, part: LayerPart, 
   };
 }
 
+/** The font as Photoshop names it, with Faux Bold where the render thickens the letters itself. */
+function psdFont(name: string, weight: number | undefined, ctx: Ctx): { font: { name: string }; fauxBold?: boolean } {
+  const choice = fontFor(ctx.fonts, name, weight);
+  const faux = choice ? choice.fauxBold : (weight ?? 400) >= 600;
+  return { font: { name: postscriptName(choice?.font, name) }, ...(faux ? { fauxBold: true } : {}) };
+}
+
 /** Mixed styling as Photoshop style runs, sized like the rendered text. */
 function textRuns(layer: TextLayer, size: number, ctx: Ctx): NonNullable<NonNullable<PsdLayer["text"]>["styleRuns"]> {
   const k = size / layer.style.size;
-  const fontFor = (family: string) => Object.values(ctx.doc.assets).find((a) => a.kind === "font" && a.family === family);
+  // A run starts from the layer's style, so it has to switch off a Faux Bold it doesn't share.
+  const plain = psdFont(layer.style.font, layer.style.weight, ctx).fauxBold ? { fauxBold: false } : {};
   return layer.runs!.map((run) => {
-    const family = run.font ?? layer.style.font;
-    const font = fontFor(family);
-    const weight = run.weight ?? layer.style.weight ?? 400;
     return {
       length: run.text.length,
       style: {
-        font: { name: font?.postscriptName ?? family.replace(/\s+/g, "") },
+        ...plain,
+        ...psdFont(run.font ?? layer.style.font, run.weight ?? layer.style.weight, ctx),
         fontSize: (run.size ?? layer.style.size) * k,
         ...(run.fill ? { fillColor: rgb(run.fill) } : {}),
         ...(run.tracking !== undefined ? { tracking: run.tracking } : {}),
-        ...(weight >= 600 && !font?.postscriptName ? { fauxBold: true } : {}),
       },
     };
   });

@@ -12,7 +12,7 @@ const reader = (bytes: Uint8Array) => async (offset: number, length: number) => 
 describe.skipIf(!existsSync(FONT))("font names", () => {
   it("reads family, style, PostScript name and weight", async () => {
     expect(await readFontFaces(reader(readFileSync(FONT)))).toEqual([
-      { family: "DejaVu Sans", style: "Bold", fullName: "DejaVu Sans Bold", postscriptName: "DejaVuSans-Bold", weight: 700, italic: false, face: 0 },
+      { family: "DejaVu Sans", style: "Bold", fullName: "DejaVu Sans Bold", postscriptName: "DejaVuSans-Bold", weight: 700, italic: false, width: 5, face: 0 },
     ]);
   });
 

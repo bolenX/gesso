@@ -17,7 +17,6 @@ import type {
   TextLayer,
 } from "@gesso/core";
 import { adjustmentAssets, filterAssets, isComputedMask, paintColor } from "@gesso/core";
-import { extractFace } from "./fonts.js";
 import { meshVertices } from "./mesh.js";
 import { DISSOLVE, setBlend } from "./blend.js";
 import { blendIfWeights, chokeMask, computeCalculations, computeMask, refineMask } from "./masks.js";
@@ -25,10 +24,11 @@ import { backdropKey, differenceKey, fillHoles, planesOf } from "./matting.js";
 import { seamMap } from "./retouch.js";
 import { boxPlane, gaussBlur, readRaster, writeRaster } from "./cpu.js";
 import { applyFilter, filterReach, type FilterKit } from "./filters.js";
-import type { CanvasKit, Canvas, Font, Image, ImageFilter, Paint, Paragraph, Path, RuntimeEffect, Shader, Surface, Typeface, TypefaceFontProvider } from "canvaskit-wasm";
+import type { CanvasKit, Canvas, Font, FontStyle, Image, ImageFilter, Paint, Paragraph, Path, RuntimeEffect, Shader, Surface, Typeface, TypefaceFontProvider } from "canvaskit-wasm";
 import sharp from "sharp";
 import { applyAdjustment, parseCube, type Lut3D } from "./adjust.js";
-import { defaultAssetLoader, type AssetLoader } from "./assets.js";
+import { defaultAssetLoader, loadAsset, type AssetLoader } from "./assets.js";
+import { fontFor, loadFonts, type FontChoice, type LoadedFont } from "./docFonts.js";
 import { loadCanvasKit } from "./canvaskit.js";
 import { resolveFrame, type Box } from "./layout.js";
 import { rectToQuad, type Point } from "./perspective.js";
@@ -222,9 +222,10 @@ type Resources = {
   /** Content hash of each image by asset id, so caches notice a changed file behind the same name. */
   hashes: Map<string, string>;
   fonts: TypefaceFontProvider;
-  families: Set<string>;
-  /** Font file bytes by family, for text that's laid out glyph by glyph (text on a path). */
-  fontData: Map<string, Uint8Array>;
+  /** The document's fonts, with every name each goes by. */
+  faces: LoadedFont[];
+  /** Extra names faces were registered under while drawing. */
+  registered: Set<string>;
   /** Parsed colour lookup tables (.cube) by asset id. */
   luts: Map<string, Lut3D>;
   warnings: string[];
@@ -267,18 +268,6 @@ function evict(): void {
     c.image.delete();
     imageCache.delete(key);
     total -= c.bytes;
-  }
-}
-
-/** Loads an asset's bytes, with an error that says which asset and how to fix it. */
-async function loadAsset(loader: AssetLoader, id: string, asset: Asset): Promise<Uint8Array> {
-  try {
-    return await loader(asset);
-  } catch (err) {
-    const reason = (err as NodeJS.ErrnoException).code === "ENOENT" ? "the file isn't there" : (err as Error).message;
-    throw new Error(
-      `Asset "${id}" (${asset.uri}) couldn't be loaded: ${reason}. Point it at the right file with asset_import (same id, replace: true), or change the layers that use it.`,
-    );
   }
 }
 
@@ -357,28 +346,20 @@ async function loadResources(ck: CanvasKit, doc: Doc, artboards: Artboard[], loa
   }
 
   const fonts = ck.TypefaceFontProvider.Make();
-  const families = new Set<string>();
-  const fontData = new Map<string, Uint8Array>();
-  for (const [id, asset] of Object.entries(doc.assets)) {
-    if (asset.kind !== "font") continue;
-    if (!asset.family) throw new Error(`Font asset ${asset.uri} needs a "family"`);
-    // A missing font shouldn't stop the render: its text falls back and the warning says why.
-    try {
-      const face = extractFace(await loadAsset(loader, id, asset), asset.face ?? 0);
-      fonts.registerFont(face, asset.family);
-      families.add(asset.family);
-      if (!fontData.has(asset.family)) fontData.set(asset.family, face);
-    } catch (err) {
-      warnings.push((err as Error).message);
-    }
-  }
+  const { fonts: faces, failed } = await loadFonts(doc, loader).catch((err: unknown) => {
+    release();
+    throw err;
+  });
+  for (const face of faces) fonts.registerFont(face.bytes, face.asset.family!);
+  // A missing font shouldn't stop the render: its text falls back and the warning says why.
+  warnings.push(...failed.map((f) => f.message));
 
   return {
     images,
     hashes,
     fonts,
-    families,
-    fontData,
+    faces,
+    registered: new Set(),
     luts,
     warnings,
     dispose() {
@@ -1503,9 +1484,6 @@ class Compositor {
   private drawText(layer: TextLayer, parent: Box, canvas: Canvas): Box {
     if (layer.path) return this.drawTextOnPath(layer, parent, canvas);
     const { style } = layer;
-    if (!this.res.families.has(style.font)) {
-      this.warnings.push(`text "${layer.id}": font "${style.font}" is not loaded; add it as a font asset`);
-    }
     const isArea = layer.box?.kind !== "point";
     const area = isArea ? resolveFrame(layer.frame, parent, {}) : undefined;
     const fixedHeight = "anchor" in layer.frame ? layer.frame.h !== undefined : true;
@@ -1552,7 +1530,7 @@ class Compositor {
     // Measure every character with its own run's font and size.
     const glyphs: Array<{ id: number; width: number; font: Font; fill: GessoPaint }> = [];
     for (const run of runs) {
-      const font = this.fontFor(run.font ?? layer.style.font, run.size ?? layer.style.size);
+      const font = this.glyphFont(layer, run.font ?? layer.style.font, run.weight ?? layer.style.weight, run.size ?? layer.style.size);
       const ids = font.getGlyphIDs(run.text);
       const widths = font.getGlyphWidths(ids);
       const tracking = ((run.tracking ?? layer.style.tracking ?? 0) / 1000) * (run.size ?? layer.style.size);
@@ -1583,16 +1561,42 @@ class Compositor {
     return box;
   }
 
-  /** A CanvasKit font for a family and size, from the loaded font files (falls back to the default face). */
-  private fontFor(family: string, size: number): Font {
+  /** The font a style means, warning once per layer when nothing loaded goes by that name. */
+  private choose(layer: TextLayer, name: string, weight: number | undefined): FontChoice | undefined {
+    const choice = fontFor(this.res.faces, name, weight);
+    const warning = !choice
+      ? `text "${layer.id}": font "${name}" is not loaded; add it as a font asset`
+      : choice.realBold
+        ? `text "${layer.id}": "${name}" at weight ${weight} is the regular thickened; the document has the real bold, so name it instead: "${choice.realBold.alias}"`
+        : undefined;
+    if (warning && !this.warnings.includes(warning)) this.warnings.push(warning);
+    return choice;
+  }
+
+  /** Paragraph text settings for a font name and weight. */
+  private textFont(layer: TextLayer, name: string, weight: number | undefined): { fontFamilies: string[]; fontStyle: FontStyle } {
     const { ck } = this;
-    let typeface = this.typefaces.get(family);
+    const choice = this.choose(layer, name, weight);
+    if (!choice || choice.own) return { fontFamilies: [name], fontStyle: { weight: { value: weight ?? 400 } as never } };
+    // Named by its file rather than by the document: registered under a name of its own, so it's this exact face.
+    const family = `gesso:${choice.font.id}`;
+    if (!this.res.registered.has(family)) {
+      this.res.registered.add(family);
+      this.res.fonts.registerFont(choice.font.bytes, family);
+    }
+    return { fontFamilies: [family], fontStyle: { weight: { value: choice.weight } as never, ...(choice.font.italic ? { slant: ck.FontSlant.Italic } : {}) } };
+  }
+
+  /** A CanvasKit font for a style, for text laid out glyph by glyph (falls back to the default face). */
+  private glyphFont(layer: TextLayer, name: string, weight: number | undefined, size: number): Font {
+    const { ck } = this;
+    const choice = this.choose(layer, name, weight);
+    const id = choice?.font.id ?? "";
+    let typeface = this.typefaces.get(id);
     if (typeface === undefined) {
-      const data = this.res.fontData.get(family);
-      typeface = data ? ck.Typeface.MakeFreeTypeFaceFromData(data.slice().buffer) : null;
-      if (!typeface) this.warnings.push(`font "${family}" is not loaded; add it as a font asset`);
-      else this.disposables.push(typeface);
-      this.typefaces.set(family, typeface);
+      typeface = choice ? ck.Typeface.MakeFreeTypeFaceFromData(choice.font.bytes.slice().buffer) : null;
+      if (typeface) this.disposables.push(typeface);
+      this.typefaces.set(id, typeface);
     }
     const font = new ck.Font(typeface, size);
     this.disposables.push(font);
@@ -1612,9 +1616,8 @@ class Compositor {
       textDirection: layer.direction === "rtl" ? ck.TextDirection.RTL : ck.TextDirection.LTR,
       textStyle: {
         color: this.color(fill),
-        fontFamilies: [style.font],
+        ...this.textFont(layer, style.font, style.weight),
         fontSize: size,
-        fontStyle: { weight: { value: style.weight ?? 400 } as never },
         letterSpacing: ((style.tracking ?? 0) / 1000) * size,
         ...(style.leading ? { heightMultiplier: style.leading / size, halfLeading: true } : {}),
       },
@@ -1625,13 +1628,11 @@ class Compositor {
       const k = size / style.size;
       for (const run of layer.runs) {
         const runSize = (run.size ?? style.size) * k;
-        if (run.font && !this.res.families.has(run.font)) this.warnings.push(`text "${layer.id}": font "${run.font}" is not loaded; add it as a font asset`);
         builder.pushStyle(
           new ck.TextStyle({
             color: this.color(run.fill ?? fill),
-            fontFamilies: [run.font ?? style.font],
+            ...this.textFont(layer, run.font ?? style.font, run.weight ?? style.weight),
             fontSize: runSize,
-            fontStyle: { weight: { value: run.weight ?? style.weight ?? 400 } as never },
             letterSpacing: ((run.tracking ?? style.tracking ?? 0) / 1000) * runSize,
             ...(style.leading ? { heightMultiplier: (style.leading * k) / runSize, halfLeading: true } : {}),
           }),

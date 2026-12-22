@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { Doc, docIssues, GENERATOR, type Op, GESSO_URL, GESSO_VERSION, isConflict, normalizeDoc, outline, Patch, PRESETS, presetList, reflowArtboard, select, semanticErrors, xmpPacket } from "@gesso/core";
+import { Doc, docIssues, GENERATOR, matchFont, type Op, GESSO_URL, GESSO_VERSION, isConflict, normalizeDoc, outline, Patch, PRESETS, presetList, reflowArtboard, select, semanticErrors, xmpPacket } from "@gesso/core";
 import {
   clippingMap,
   cropRendered,
@@ -9,12 +9,11 @@ import {
   defaultAssetLoader,
   difference,
   encode,
-  fontUri,
   measure,
+  missingFonts,
   renderArtboard,
   renderDoc,
   sampleAt,
-  scanFonts,
   sharpnessMap,
   sideBySide,
   softProof,
@@ -25,7 +24,6 @@ import {
   type AssetLoader,
   type ColorOptions,
   type EncodeFormat,
-  type InstalledFont,
   type Region,
   type Rendered,
 } from "@gesso/render";
@@ -49,6 +47,7 @@ import { batch, hideLayers, only, stamp } from "./production.js";
 import { alignLayers, stackLayers } from "./merge.js";
 import { DocStore } from "./store.js";
 import { download, inside, resolvePath } from "./paths.js";
+import { fontShelf } from "./fonts.js";
 import { FILE_TOOL, WIDGET_MIME, WIDGET_URI, widgetHtml } from "./widget.js";
 
 export { FILE_TOOL };
@@ -293,52 +292,54 @@ export function createServer({
       }),
   );
 
-  // Scanned once per server, on first use: system folders change rarely, and a scan takes a moment.
-  let fonts: Promise<InstalledFont[]> | undefined;
-  const installedFonts = () =>
-    (fonts ??= Promise.all([scanFonts([baseDir], 2), scanFonts(systemFontDirs())]).then(([own, system]) => [...own, ...system]));
+  const shelf = fontShelf({ baseDir, confined, uploadUrl });
+
+  /** The fonts the document asks for and doesn't have, a line each; empty when all its text has its own font. */
+  const fontProblems = async (d: Doc, visibleOnly: boolean) => {
+    const missing = await missingFonts(d, { loader, visibleOnly });
+    return missing.length ? shelf.explain(missing) : [];
+  };
+  /** Finished files must have the right fonts: anything else looks done and isn't. Hidden text only counts in a PSD, which keeps it as a layer. */
+  const requireFonts = async (d: Doc, format: string) => {
+    const problems = await fontProblems(d, format !== "psd");
+    if (!problems.length) return;
+    throw new Error(
+      `Not exported: ${problems.length === 1 ? "a font is" : `${problems.length} fonts are`} missing, so this text would be drawn in another font:\n- ${problems.join("\n- ")}\n` +
+        `Next: look for ${problems.length === 1 ? "it" : "them"} with font_list ({ "names": [...] }) and add what it finds, or ${shelf.howToAdd}. To export in a substitute font anyway, pass allowMissingFonts: true.`,
+    );
+  };
+  const allowMissingFonts = z.boolean().optional().describe("Export even when a font is missing, with that text in a substitute font. Ask the user first");
 
   register(
     "font_list",
     {
       description:
-        "Find fonts on this computer and in the Gesso folder. Without a query, lists the font families. With one, lists matching faces, each with the asset entry to put in doc.assets (then use its family as style.font).",
+        "Find fonts on this computer and in the Gesso folder, including ones just uploaded. With names, looks up each font on its own and says found (with the asset entry to put in doc.assets) or missing (with the closest matches): use it to check a design's fonts in one call. With a query, lists the faces matching every word. With neither, lists the font families. In a text style, \"font\" can then be the asset's family, the font's PostScript name or full name, or its family with a \"weight\".",
       inputSchema: {
-        query: z.string().optional().describe('Words to match in the family, style or PostScript name, e.g. "inter bold" or "serif"'),
+        names: z.array(z.string().min(1)).min(1).max(50).optional().describe('Fonts to look for, each by PostScript name, full name or family, e.g. ["Inter-Bold", "Playfair Display"]'),
+        query: z.string().optional().describe('Words that must all match one font\'s family, style or PostScript name, e.g. "inter bold" or "serif"'),
         limit: z.number().int().positive().max(200).optional().describe("Most faces to list; default 30"),
       },
     },
-    async ({ query, limit = 30 }) =>
+    async ({ names, query, limit = 30 }) =>
       guard(async () => {
-        const all = await installedFonts();
-        if (!all.length) return text("No fonts found. Put .ttf or .otf files in the Gesso folder.");
+        if (names) return json(await shelf.lookUp(names));
+        const all = await shelf.installed();
+        if (!all.length) return text(`No fonts found. To add one, ${shelf.howToAdd}.`);
         if (!query?.trim()) {
           const families = new Map<string, Set<string>>();
           for (const f of all) (families.get(f.family) ?? families.set(f.family, new Set()).get(f.family)!).add(f.style);
           const lines = [...families].sort(([a], [b]) => a.localeCompare(b)).map(([family, styles]) => `${family}: ${[...styles].join(", ")}`);
-          return text(`${families.size} families. Call font_list with a query to get asset entries.\n${lines.join("\n")}`);
+          return text(`${families.size} families. Call font_list with a query or names to get asset entries.\n${lines.join("\n")}`);
         }
         const words = query.toLowerCase().split(/\s+/).filter(Boolean);
         const matches = all.filter((f) => {
           const hay = `${f.family} ${f.style} ${f.fullName} ${f.postscriptName ?? ""}`.toLowerCase();
           return words.every((w) => hay.includes(w));
         });
-        if (!matches.length) return text(`No fonts match "${query}". Call font_list without a query to see every family.`);
-        const faces = matches.slice(0, limit).map((f) => ({
-          family: f.family,
-          style: f.style,
-          weight: f.weight,
-          ...(f.italic ? { italic: true } : {}),
-          asset: {
-            uri: fontUri(f.path, baseDir, confined),
-            kind: "font",
-            family: f.fullName,
-            ...(f.postscriptName ? { postscriptName: f.postscriptName } : {}),
-            ...(f.face ? { face: f.face } : {}),
-          },
-        }));
-        const more = matches.length > faces.length ? `\n${matches.length - faces.length} more; narrow the query or raise limit.` : "";
-        return text(JSON.stringify(faces, null, 2) + more);
+        if (!matches.length) return text(`No fonts match "${query}": every word has to match one font. To look for several fonts, pass names. Without a query, font_list shows every family. To add a font, ${shelf.howToAdd}.`);
+        const more = matches.length > limit ? `\n${matches.length - limit} more; narrow the query or raise limit.` : "";
+        return text(JSON.stringify(matches.slice(0, limit).map(shelf.describe), null, 2) + more);
       }),
   );
 
@@ -431,14 +432,16 @@ export function createServer({
         if (!existsSync(file)) return error(confined ? `No file "${path}" in your workspace. Upload it first.` : `No file at ${file}`);
         const docId = (id ?? basename(file).replace(/\.ps[db]$/i, "")).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "imported";
         if (store.exists(docId) && !replace) return error(`A document called "${docId}" already exists. Pass another id, or replace: true.`);
-        const fonts = await installedFonts();
+        const fonts = await shelf.installed();
         const { doc, warnings } = await importPsd(await readFile(file), {
           id: docId,
           assetDir: join(baseDir, "imported", docId),
           uriBase: `imported/${docId}`,
           findFont: async (ps) => {
-            const f = fonts.find((x) => x.postscriptName === ps);
-            return f ? { uri: fontUri(f.path, baseDir, confined), family: f.fullName, ...(f.face ? { face: f.face } : {}) } : undefined;
+            const match = matchFont(fonts, ps);
+            if (!match || match.by === "weight") return undefined; // only the same font, not its family's nearest
+            const { uri, family, face } = shelf.asset(match.face);
+            return { uri, family: family!, ...(face ? { face } : {}) };
           },
         });
         const parsed = Doc.safeParse(doc);
@@ -803,6 +806,10 @@ export function createServer({
         }
         if (proof) rendered = await Promise.all(rendered.map((r) => softProof(r, profilePath(proof))));
         const content: CallToolResult["content"] = [];
+        // Missing fonts come first: the picture looks finished, so it's easy to miss that its lettering is wrong.
+        const boards = artboard ? d.artboards.filter((a) => a.id === artboard) : d.artboards;
+        const missing = await fontProblems({ ...d, artboards: boards }, true);
+        if (missing.length) content.push({ type: "text", text: `MISSING FONTS: this preview draws some text in another font, and canvas_export will refuse until they're added.\n- ${missing.join("\n- ")}\nNext: call font_list with their names, or ${shelf.howToAdd}.` });
         const previews: NonNullable<CardData["previews"]> = [];
         for (const r of rendered) {
           const png = (await encode(r, "png")).toString("base64");
@@ -811,7 +818,7 @@ export function createServer({
           content.push({ type: "image", mimeType: "image/png", data: png });
           previews.push({ artboard: r.artboard, width: r.width, height: r.height });
         }
-        return withCard({ content }, { kind: "render", doc, revision: d.revision, previews, warnings: rendered.flatMap((r) => r.warnings) });
+        return withCard({ content }, { kind: "render", doc, revision: d.revision, previews, warnings: [...missing.map((m) => `missing font ${m}`), ...rendered.flatMap((r) => r.warnings.filter((w) => !missing.length || !w.includes("is not loaded; add it as a font asset")))] });
       }),
   );
 
@@ -979,12 +986,14 @@ export function createServer({
         scale: z.number().positive().max(4).default(1),
         color: z.enum(["rgb", "cmyk"]).optional(),
         profile: z.string().optional(),
+        allowMissingFonts,
       },
     },
-    async ({ doc, color, profile, ...request }) =>
+    async ({ doc, color, profile, allowMissingFonts, ...request }) =>
       guard(async () => {
         const d = store.get(doc);
         checkSize(d, request.scale);
+        if (!allowMissingFonts) await requireFonts(d, request.format);
         const { files } = await batch(d, { ...request, color: { ...(color ? { color } : {}), ...(profile ? { profile: profilePath(profile) } : {}) } }, baseDir, loader, confined);
         for (const f of files) exported.add(f.path);
         return json({ doc, revision: d.revision, files: files.map((f) => withUrl(f)) });
@@ -995,7 +1004,7 @@ export function createServer({
     "canvas_export",
     {
       description:
-        "Export every artboard as an image file; the whole document as one layered PSD with artboards; each artboard as an editable SVG (vector shapes and real text; effects SVG can't express are embedded as images); or a PDF with a page per artboard (vector and selectable text, fonts embedded; for print, set bleed and marks). Writes a manifest.json too.",
+        "Export every artboard as an image file; the whole document as one layered PSD with artboards; each artboard as an editable SVG (vector shapes and real text; effects SVG can't express are embedded as images); or a PDF with a page per artboard (vector and selectable text, fonts embedded; for print, set bleed and marks). Writes a manifest.json too. Refuses when a font the text uses is missing, and says which and what to do.",
       inputSchema: {
         doc: docId,
         outDir: z.string().describe("Directory to write into, relative to the server's base directory"),
@@ -1014,12 +1023,14 @@ export function createServer({
           .boolean()
           .optional()
           .describe('Also export each layer named like a file ("logo.png", "200% hero.jpg", "hero.jpg80", "512x512 icon.png"), alone and cropped, as Photoshop\'s Generate › Image Assets does'),
+        allowMissingFonts,
       },
     },
-    async ({ doc, outDir, format, scale, images, dpi, bleed, marks, color, profile, slices }, extra) =>
+    async ({ doc, outDir, format, scale, images, dpi, bleed, marks, color, profile, slices, allowMissingFonts }, extra) =>
       guard(async () => {
         const d = store.get(doc);
         checkSize(d, format === "psd" ? 1 : scale);
+        if (!allowMissingFonts) await requireFonts(d, format);
         const dir = resolvePath(baseDir, outDir, confined);
         // Large documents can take longer than an agent waits for one tool call. The export keeps
         // running in the background; calling again with the same arguments picks up the result.
