@@ -214,3 +214,17 @@ describe.skipIf(!existsSync(SANS))("placing a layer after a text's last word", (
     expect(Math.abs(xs[1]![0]! - w.ink!.x)).toBeLessThan(10);
   });
 });
+
+describe.skipIf(!existsSync(SANS))("capTop", () => {
+  it("is the top of a capital, whatever the letters, the layout and the leading", async () => {
+    const top = async (content: string, box: object, style: object) => (await fitOf(board([text("t", content, { box }, style)]))).capTop!;
+    // A capital H's own ink starts there.
+    const h = await fitOf(board([text("t", "H", {}, { leading: 90 })]));
+    expect(h.capTop).toBeCloseTo(h.ink!.y, 0);
+    expect(await top("oxo", { kind: "area" }, { leading: 90 })).toBeCloseTo(h.capTop!, 1);
+    // Photoshop's layout puts it at the top of the box.
+    expect(await top("Åp", { kind: "area", firstBaseline: "cap-height" }, {})).toBeCloseTo(50, 1);
+    const turned = await fitOf(board([text("t", "H", { rotation: 20 })]));
+    expect(turned.capTop).toBeUndefined();
+  });
+});

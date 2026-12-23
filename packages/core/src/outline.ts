@@ -1,43 +1,50 @@
 import type { Artboard, Doc, Frame, Layer } from "./schema.js";
+import { slotOf } from "./template.js";
 
 // The outline view is what agents read by default, at roughly 20 to 40 tokens
 // per layer. See docs/spec-v0.1.md, "The outline view".
 
 export function outline(doc: Doc): string {
   const lines = [`${doc.id}  rev ${doc.revision}`];
-  for (const artboard of doc.artboards) lines.push(...artboardLines(artboard));
+  if (doc.template) lines[0] += `  template=${doc.template.name}`;
+  for (const artboard of doc.artboards) lines.push(...artboardLines(doc, artboard));
   return lines.join("\n");
 }
 
-function artboardLines(artboard: Artboard): string[] {
+function artboardLines(doc: Doc, artboard: Artboard): string[] {
   const { w, h } = artboard.frame;
-  const lines = [`▣ ${artboard.id}  ${w}×${h}`];
+  const lines = [`▣ ${artboard.id}  ${w}×${h}${artboard.card ? `  card=${artboard.card}` : ""}`];
+  const slot = (layer: Layer) => {
+    const found = slotOf(doc, artboard.id, layer);
+    return found && `slot=${found.name}${found.locked ? "[locked]" : ""}`;
+  };
   // Layers list bottom to top, matching the IR.
-  lines.push(...layerLines(artboard.layers, "  "));
+  lines.push(...layerLines(artboard.layers, "  ", slot));
   return lines;
 }
 
-function layerLines(layers: Layer[], indent: string): string[] {
+function layerLines(layers: Layer[], indent: string, slot: (layer: Layer) => string | undefined): string[] {
   const lines: string[] = [];
   layers.forEach((layer, i) => {
     const last = i === layers.length - 1;
     const isClipBase = !layer.clip && layers[i + 1]?.clip === true;
     const branch = layer.clip ? "│ ↳ " : last ? "└ " : "├ ";
-    lines.push(indent + branch + describe(layer, isClipBase));
+    lines.push(indent + branch + describe(layer, isClipBase, slot(layer)));
     if (layer.type === "group") {
-      lines.push(...layerLines(layer.children, indent + (last ? "  " : "│ ")));
+      lines.push(...layerLines(layer.children, indent + (last ? "  " : "│ "), slot));
     }
   });
   return lines;
 }
 
-function describe(layer: Layer, isClipBase: boolean): string {
+function describe(layer: Layer, isClipBase: boolean, slot: string | undefined): string {
   const parts = [layer.id.padEnd(14), layer.type.padEnd(7)];
   if (layer.clip) parts.push("clip");
   if (layer.blend && layer.blend !== "normal") parts.push(layer.blend);
   if (layer.rotation) parts.push(`rot=${+layer.rotation.toFixed(2)}°`);
   if (layer.flip) parts.push(`flip=${layer.flip}`);
   if (layer.meta?.role) parts.push(`role=${layer.meta.role}`);
+  if (slot) parts.push(slot);
   if (isClipBase) parts.push("[clip-base]");
   if (layer.visible === false) parts.push("[hidden]");
   if (layer.meta?.locked) parts.push("[locked]");
