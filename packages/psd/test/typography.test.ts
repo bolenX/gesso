@@ -58,6 +58,15 @@ describe.skipIf(!existsSync(SANS))("typography in a PSD", () => {
     expect((await back(bytes, "t")).content).toBe("One\u2028Two\nThree");
   });
 
+  it("puts letter-spaced text where Gesso draws it", async () => {
+    for (const box of [{ kind: "area", firstBaseline: "cap-height" }, { kind: "area" }, { kind: "point" }]) {
+      const doc = board(text("t", "Hello", { box }, { tracking: 200 }));
+      const t = await back((await psd(doc)).bytes, "t");
+      const [was, is] = [await textFit(doc, "a"), await textFit(board({ ...t, id: "t", style: { ...t.style, font: "DejaVu Sans" } }), "a")];
+      expect(is[0]!.ink!.x, JSON.stringify(box)).toBeCloseTo(was[0]!.ink!.x, 1);
+    }
+  });
+
   it("reads spacing and ligatures back, drawn as they were", async () => {
     const doc = board(text("t", "One office\nTwo\nThree", {}, { leading: 50, spaceBefore: 12, spaceAfter: 8, features: { liga: false } }), text("plain", "One\nTwo"));
     const { bytes } = await psd(doc);

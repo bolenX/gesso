@@ -2,9 +2,9 @@ import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import type { Asset, Doc, Layer, Op } from "@gesso/core";
 import { encode, renderArtboard, type AssetLoader, type ColorOptions, type EncodeFormat, type Rendered } from "@gesso/render";
-import { writePsd } from "@gesso/psd";
 import { importAsset } from "./import.js";
 import { resolvePath } from "./paths.js";
+import { healthyPsd, type PsdHealth } from "./psdExport.js";
 
 // Production tools: Stamp Visible / Merge Layers (merged pixels as a new layer) and Batch /
 // data-driven graphics (a template run over many images or rows of data).
@@ -116,7 +116,9 @@ export async function batch(doc: Doc, request: BatchRequest, baseDir: string, lo
   for (const artboard of doc.artboards) walk(artboard.layers, (l) => layers.set(l.id, l));
   const dir = resolvePath(baseDir, request.outDir, confined);
   await mkdir(dir, { recursive: true });
-  const files: Array<{ row: string; artboard?: string; path: string; warnings: string[] }> = [];
+  const files: Array<{ row: string; artboard?: string; path: string; warnings: string[]; health?: PsdHealth }> = [];
+  /** PSDs that didn't pass their health check, so weren't written. */
+  const failed: Array<{ row: string; error: string }> = [];
   for (const [index, row] of rows.entries()) {
     const name = (row.name ?? `${index + 1}`).replace(/[^\w.-]+/g, "-");
     const variant: Doc = structuredClone(doc);
@@ -136,10 +138,14 @@ export async function batch(doc: Doc, request: BatchRequest, baseDir: string, lo
       } else throw new Error(`Row ${index + 1}: layer "${key}" is a ${layer.type}; rows fill text and image layers`);
     }
     if (request.format === "psd") {
-      const { bytes, warnings } = await writePsd(variant, { loader });
       const path = join(dir, `${name}.psd`);
-      await writeFile(path, bytes);
-      files.push({ row: name, path, warnings });
+      try {
+        const { bytes, warnings, health } = await healthyPsd(variant, loader);
+        await writeFile(path, bytes);
+        files.push({ row: name, path, warnings, health });
+      } catch (err) {
+        failed.push({ row: name, error: (err as Error).message });
+      }
       continue;
     }
     const ext = request.format === "jpeg" ? "jpg" : request.format === "tiff" ? "tif" : request.format;
@@ -150,7 +156,8 @@ export async function batch(doc: Doc, request: BatchRequest, baseDir: string, lo
       files.push({ row: name, artboard: artboard.id, path, warnings: rendered.warnings });
     }
   }
-  return { files };
+  if (failed.length && !files.length) throw new Error(failed.map((f) => `${f.row}: ${f.error}`).join("\n"));
+  return { files, failed };
 }
 
 /** The document with some layers hidden, to see what they add. */

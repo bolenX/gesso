@@ -1916,7 +1916,11 @@ class Compositor {
         line.delete();
         line = build(spare / gaps);
       }
-      return [{ para: line, left: lines[i]!.left, top: lines[i]!.baseline - drawnBaseline(line, 0) }];
+      // Skia puts half a letter's spacing on each side of it, and the line already counts the first half once.
+      // Photoshop puts all of it after the letter, so its lines start right at the edge.
+      const before = line.getLineMetrics()[0]?.left ?? 0;
+      if (placed && !hang) lines[i]!.left -= before;
+      return [{ para: line, left: lines[i]!.left - before, top: lines[i]!.baseline - drawnBaseline(line, 0) }];
     });
     para.delete();
     return {

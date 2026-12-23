@@ -30,6 +30,31 @@ const near = (a: object, b: object, within = 0.6) => {
   for (const [k, v] of Object.entries(b)) expect(Math.abs((a as Record<string, number>)[k]! - v), `${k}: ${JSON.stringify(a)} against ${JSON.stringify(b)}`).toBeLessThanOrEqual(within);
 };
 
+describe.skipIf(!existsSync(SANS))("letter-spacing", () => {
+  const starts = async (box: object, style: object) => (await fitOf(board([text("t", "Hello\nHello", { box }, { features: { kern: false }, ...style })]))).lines!.map((l) => l.ink!.x);
+
+  it("starts lines where Photoshop does: at the edge, with the space after each letter", async () => {
+    const placed = { kind: "area", firstBaseline: "cap-height" };
+    const plain = await starts(placed, {});
+    for (const [i, x] of (await starts(placed, { tracking: 200 })).entries()) expect(x).toBeCloseTo(plain[i]!, 1);
+  });
+
+  it("stays put in Gesso's own layout, where saved documents have half a space first", async () => {
+    const [plain, tracked] = [await starts({ kind: "area" }, {}), await starts({ kind: "area" }, { tracking: 200 })];
+    expect(tracked[0]! - plain[0]!).toBeCloseTo(6, 1);
+    expect(tracked[1]! - plain[1]!).toBeCloseTo(6, 1);
+    // Paragraph spacing places lines one by one; it mustn't move them sideways.
+    expect((await starts({ kind: "area" }, { tracking: 200, spaceAfter: 10 }))[1]).toBeCloseTo(tracked[1]!, 1);
+  });
+
+  it("centres and right-aligns the same in both", async () => {
+    for (const align of ["center", "end"]) {
+      const [own, placed] = [await starts({ kind: "area" }, { tracking: 200, align }), await starts({ kind: "area", firstBaseline: "cap-height" }, { tracking: 200, align })];
+      expect(placed[0]).toBeCloseTo(own[0]!, 1);
+    }
+  });
+});
+
 describe.skipIf(!existsSync(SANS))("text features", () => {
   const width = async (content: string, style: object, extra: object = {}) => (await fitOf(board([text("t", content, extra, style)]))).ink!.w;
 

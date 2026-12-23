@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Anchor, Doc, docIssues, GENERATOR, layerIds, locate, matchFont, type Op, GESSO_URL, GESSO_VERSION, isConflict, normalizeDoc, outline, Patch, PRESETS, presetList, reflowArtboard, select, semanticErrors, xmpPacket } from "@gesso/core";
 import { type AssetLoader, clippingMap, type ColorOptions, cropRendered, defaultAssetLoader, difference, encode, type EncodeFormat, matteMap, matteReport, measure, missingFonts, type Region, renderArtboard, renderDoc, type Rendered, sampleAt, sharpnessMap, sideBySide, softProof, svgShapes, systemFontDirs, textFit, writePdf, writeSvg, zoomRendered } from "@gesso/render";
-import { importPsd, writePsd } from "@gesso/psd";
+import { importPsd } from "@gesso/psd";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import sharp from "sharp";
 import { existsSync } from "node:fs";
@@ -19,6 +19,7 @@ import { describeRecipes, instantiate } from "./recipes.js";
 import { preflight } from "./preflight.js";
 import { findSlices, renderSlice } from "./slices.js";
 import { batch, hideLayers, only, stamp } from "./production.js";
+import { healthyPsd } from "./psdExport.js";
 import { alignLayers, stackLayers } from "./merge.js";
 import { DocStore } from "./store.js";
 import { download, inside, resolvePath } from "./paths.js";
@@ -1029,9 +1030,9 @@ export function createServer({
         const d = store.get(doc);
         checkSize(d, request.scale);
         if (!allowMissingFonts) await requireFonts(d, request.format);
-        const { files } = await batch(d, { ...request, color: { ...(color ? { color } : {}), ...(profile ? { profile: profilePath(profile) } : {}) } }, baseDir, loader, confined);
+        const { files, failed } = await batch(d, { ...request, color: { ...(color ? { color } : {}), ...(profile ? { profile: profilePath(profile) } : {}) } }, baseDir, loader, confined);
         for (const f of files) exported.add(f.path);
-        return json({ doc, revision: d.revision, files: files.map((f) => withUrl(f)) });
+        return json({ doc, revision: d.revision, files: files.map((f) => withUrl(f)), ...(failed.length ? { failed } : {}) });
       }),
   );
 
@@ -1039,7 +1040,7 @@ export function createServer({
     "canvas_export",
     {
       description:
-        "Export every artboard as an image file; the whole document as one layered PSD with artboards; each artboard as an editable SVG (vector shapes and real text; effects SVG can't express are embedded as images); or a PDF with a page per artboard (vector and selectable text, fonts embedded; for print, set bleed and marks). Writes a manifest.json too. Refuses when a font the text uses is missing, and says which and what to do.",
+        "Export every artboard as an image file; the whole document as one layered PSD with artboards; each artboard as an editable SVG (vector shapes and real text; effects SVG can't express are embedded as images); or a PDF with a page per artboard (vector and selectable text, fonts embedded; for print, set bleed and marks). Writes a manifest.json too. Refuses when a font the text uses is missing, and says which and what to do. Every PSD is checked before it's written (its structure, and that it opens again looking the same), and one that fails isn't delivered.",
       inputSchema: {
         doc: docId,
         outDir: z.string().describe("Directory to write into, relative to the server's base directory"),
@@ -1143,10 +1144,10 @@ export function createServer({
       }
     }
     if (format === "psd") {
-      const result = await writePsd(d, { loader });
+      const result = await healthyPsd(d, loader);
       const path = resolve(dir, `${d.id}.psd`);
       await writeFile(path, result.bytes);
-      files.push({ artboards: d.artboards.map((a) => a.id), path, warnings: result.warnings });
+      files.push({ artboards: d.artboards.map((a) => a.id), path, warnings: result.warnings, health: result.health });
       flats = result.flats;
     }
     // PSD and SVG exports also write a flat PNG of each artboard unless images is false.
