@@ -20,6 +20,7 @@ import { preflight } from "./preflight.js";
 import { findSlices, renderSlice } from "./slices.js";
 import { batch, hideLayers, only, stamp } from "./production.js";
 import { healthyPsd } from "./psdExport.js";
+import { compareCopy, Copy, COPY_HELP, copyProblems, Exceptions, NEXT } from "./copyCheck.js";
 import { alignLayers, stackLayers } from "./merge.js";
 import { DocStore } from "./store.js";
 import { download, inside, resolvePath } from "./paths.js";
@@ -41,6 +42,7 @@ export const TOOL_NAMES = [
   "canvas_patch",
   "canvas_render",
   "canvas_inspect",
+  "copy_check",
   "artboard_create",
   "canvas_export",
   "font_list",
@@ -914,6 +916,25 @@ export function createServer({
       }),
   );
 
+  register(
+    "copy_check",
+    {
+      description:
+        "Compare a document's live text with the approved copy, card by card, before exporting or showing it. Reports missing, added, changed and hidden text, with the words that differ. Line breaks and All Caps styling don't count; words, numbers, punctuation and typed capitals do. Text inside images can't be read. canvas_export takes the same copy and refuses when it doesn't match.",
+      inputSchema: {
+        doc: docId,
+        copy: Copy.describe(COPY_HELP),
+        exceptions: Exceptions.optional().describe("Differences the user agreed to"),
+      },
+    },
+    async ({ doc, copy, exceptions }) =>
+      guard(async () => {
+        const d = store.get(doc);
+        const report = await compareCopy(d, copy, exceptions, loader);
+        return json({ doc, revision: d.revision, ...report, ...(report.ok ? {} : { next: `Next: ${NEXT}` }) });
+      }),
+  );
+
   /** How each text (or those among the given layers) falls, for canvas_inspect. */
   const fitReport = async (d: Doc, artboard: string, layers: string[] | undefined) => {
     const wanted = layers?.length ? new Set(layers.flatMap((id) => layerIds(select(d, `${artboard} #${id}`).map((m) => m.layer)))) : undefined;
@@ -1059,21 +1080,28 @@ export function createServer({
           .boolean()
           .optional()
           .describe('Also export each layer named like a file ("logo.png", "200% hero.jpg", "hero.jpg80", "512x512 icon.png"), alone and cropped, as Photoshop\'s Generate › Image Assets does'),
+        copy: Copy.optional().describe(`${COPY_HELP}. The export is refused when the text doesn't match`),
+        copyExceptions: Exceptions.optional().describe("Differences from the copy the user agreed to, as in copy_check"),
+        allowCopyMismatch: z.boolean().optional().describe("Export even though the text doesn't match the copy. Ask the user first"),
         allowMissingFonts,
       },
     },
-    async ({ doc, outDir, format, scale, images, dpi, bleed, marks, color, profile, slices, allowMissingFonts }, extra) =>
+    async ({ doc, outDir, format, scale, images, dpi, bleed, marks, color, profile, slices, copy, copyExceptions, allowCopyMismatch, allowMissingFonts }, extra) =>
       guard(async () => {
         const d = store.get(doc);
         checkSize(d, format === "psd" ? 1 : scale);
         if (!allowMissingFonts) await requireFonts(d, format);
+        const checked = copy && (await compareCopy(d, copy, copyExceptions, loader));
+        const mismatch = checked && !checked.ok ? copyProblems(checked) : undefined;
+        if (mismatch && !allowCopyMismatch) throw new Error(`"${d.id}" doesn't match the approved copy, so it wasn't exported:\n- ${mismatch.join("\n- ")}\nNext: ${NEXT} To export it as it is, ask the user first, then pass allowCopyMismatch: true.`);
+        const verdict = checked && { copy: mismatch ? { ok: false, differences: mismatch } : { ok: true, cards: checked.cards.length } };
         const dir = resolvePath(baseDir, outDir, confined);
         // Large documents can take longer than an agent waits for one tool call. The export keeps
         // running in the background; calling again with the same arguments picks up the result.
-        const key = JSON.stringify([d.id, d.revision, dir, format, scale, images, dpi, bleed, marks, color, profile, slices]);
+        const key = JSON.stringify([d.id, d.revision, dir, format, scale, images, dpi, bleed, marks, color, profile, slices, verdict]);
         let job = exports.get(key);
         if (!job) {
-          job = runExport(d, dir, format, scale, images, { dpi, bleed, marks }, { ...(color ? { color } : {}), ...(profile ? { profile: profilePath(profile) } : {}) }, slices ?? false);
+          job = runExport(d, dir, format, scale, images, { dpi, bleed, marks }, { ...(color ? { color } : {}), ...(profile ? { profile: profilePath(profile) } : {}) }, slices ?? false, verdict);
           exports.set(key, job);
           job.then(
             () => setTimeout(() => exports.delete(key), 10 * 60_000).unref(),
@@ -1123,6 +1151,8 @@ export function createServer({
     print: { dpi?: number; bleed?: number; marks?: boolean } = {},
     color: ColorOptions = {},
     slices = false,
+    /** More for the manifest and the answer, such as how the copy check went. */
+    extra: Record<string, unknown> = {},
   ): Promise<CallToolResult> {
     if (color.color === "cmyk" && format !== "jpeg" && format !== "tiff") throw new Error("CMYK export needs format jpeg or tiff (PSD and PDF stay RGB)");
     await mkdir(dir, { recursive: true });
@@ -1172,7 +1202,7 @@ export function createServer({
       }
     }
     const manifestPath = resolve(dir, "manifest.json");
-    const manifest = { generator: GENERATOR, doc: d.id, revision: d.revision, exportedAt: new Date().toISOString(), format, scale, files };
+    const manifest = { generator: GENERATOR, doc: d.id, revision: d.revision, exportedAt: new Date().toISOString(), format, scale, ...extra, files };
     await writeFile(manifestPath, JSON.stringify(scrub ? scrubValue(manifest, scrub) : manifest, null, 2));
 
     const cardFiles: CardFile[] = [];
