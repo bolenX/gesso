@@ -142,6 +142,22 @@ export function shownBox({ artboard, placed }: Pick<Measured, "artboard" | "plac
   return box && intersect(box, board);
 }
 
+/** What a chart covers: its parts, without the empty room in its frame. */
+export const partBoxes = (group: Layer, { placed, fits }: Measured): Box[] =>
+  group.type !== "group" ? [] : group.children.flatMap((c) => (c.type === "group" ? partBoxes(c, { placed, fits } as Measured) : fits.has(c.id) ? fits.get(c.id)!.lines.flatMap((l) => (l.ink ? [l.ink] : [])) : [placed.get(c.id)!.box]));
+
+/**
+ * Where a part of a chart sits. A group in a PSD has no size of its own, so on import its frame is the whole card;
+ * such a group is measured by what's in it.
+ */
+export function partBox(measured: Measured, id: string): Box {
+  const { layer, box } = measured.placed.get(id)!;
+  const { w, h } = measured.artboard.frame;
+  const whole = box.x <= 0 && box.y <= 0 && box.x + box.w >= w && box.y + box.h >= h;
+  const parts = whole ? partBoxes(layer, measured) : [];
+  return parts.length ? union(parts) : box;
+}
+
 export const slotLayers = (name: string, slot: TemplateSlot): string[] => (slot.layer === undefined ? [name] : Array.isArray(slot.layer) ? slot.layer : [slot.layer]);
 
 /** What kind of thing fills a slot, from the profile or its layers in the template. */
@@ -201,7 +217,7 @@ export async function completeProfile(given: TemplateProfile, doc: Doc, loader: 
       for (const other of [...(slot.after === undefined ? [] : [slot.after]), ...(slot.keepClear ?? [])]) if (!card.slots[other] || other === name) problems.push(`${where}: "${other}" isn't another slot of this card. Slots: ${Object.keys(card.slots).join(", ")}`);
       if (problems.length) continue;
       if (kind === "text") fillText(slot, where, measured.fits.get(ids[0]!), notes);
-      else slot.frame ??= kind === "photo" ? roundBox(shownBox(measured, ids[0]!) ?? measured.placed.get(ids[0]!)!.box) : roundBox(union(ids.map((id) => measured.placed.get(id)!.box)));
+      else slot.frame ??= kind === "photo" ? roundBox(shownBox(measured, ids[0]!) ?? measured.placed.get(ids[0]!)!.box) : roundBox(union(ids.map((id) => partBox(measured, id))));
     }
     for (const name of Object.keys(card.slots)) if (loops(card, name)) problems.push(`${at}.slots.${name}: its "after" leads back to itself`);
   }
@@ -232,7 +248,7 @@ const loops = (card: TemplateCard, start: string): boolean => {
 };
 
 const CHART = /\b(icons?|divider|ring|donut|dials?|bars?|chart|graph|grid|gauge|infographic|axis|ground-line)\b/;
-const COVERING = /gradient|overlay|shadow|vignette|texture|grain/;
+export const COVERING = /gradient|overlay|shade|scrim|shadow|vignette|texture|grain/;
 const NUMBER = /^[~<>≈+-]?\s*[\p{Sc}]?\s*\d[\d.,\s]*\s*(%|k|m|bn|x|×|\+|thousand|million|billion|trillion)?\s*\+?$/iu;
 
 /** Slot names by the words in a layer's id or name; the first that matches counts. */
@@ -322,7 +338,7 @@ function chartParts(measured: Measured): { chart: Set<string>; texts: string[]; 
   const texts = parts.filter((p) => p.layer.type === "text" && !p.parent && (/\blabel\b/.test(slug(`${p.layer.id} ${p.layer.name}`)) || icons.some((icon) => under(measured.fits.get(p.layer.id)?.ink ?? p.box, icon.box)))).map((p) => p.layer.id);
   const labels = icons.length > 1 && texts.length > 1 ? texts : [];
   for (const id of labels) chart.add(id);
-  return { chart, texts: [...labels, ...pictures.flatMap((p) => (p.layer.type === "group" ? layerIds(p.layer.children).filter((id) => measured.fits.has(id)) : []))], frame: union([...chart].map((id) => measured.fits.get(id)?.ink ?? measured.placed.get(id)!.box)) };
+  return { chart, texts: [...labels, ...pictures.flatMap((p) => (p.layer.type === "group" ? layerIds(p.layer.children).filter((id) => measured.fits.has(id)) : []))], frame: union([...chart].map((id) => measured.fits.get(id)?.ink ?? partBox(measured, id))) };
 }
 
 /** What each text is, from its name, or from its size and place when Photoshop named it after its words. */

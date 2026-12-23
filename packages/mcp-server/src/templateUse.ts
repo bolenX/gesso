@@ -3,7 +3,7 @@ import { renderArtboard, type AssetLoader, type Box } from "@gesso/render";
 import { z } from "zod";
 import { importAsset } from "./import.js";
 import { buildOps, type Recipe, type RecipeSources } from "./recipes.js";
-import { find, measureBoard, prune, shownBox, slotKind, slotLayers, type Measured, type Template } from "./templates.js";
+import { COVERING, intersect, find, measureBoard, prune, shownBox, slotKind, slotLayers, type Measured, type Template } from "./templates.js";
 
 // template_use: a new document from a template's cards, each slot filled with the content given for it. Text keeps
 // the template's look and place, photos become smart objects, and charts are drawn by a skill's recipe.
@@ -31,7 +31,7 @@ export type Content = z.infer<typeof Content>;
 export const CONTENT_HELP =
   'The new design\'s cards, in order; a card can be used again or left out. Every slot of each card needs a value. ' +
   'Text: "the words" (\\n for a line break), or { "text", "runs" for mixed styling, "size" }, and "x", "capTop" or "gap" where the slot isn\'t locked. ' +
-  'Photo: a path or URL, or { "source", "focus": [0..1, 0..1] the point the crop keeps, "gradient": true or { "color", "from": "top"|"bottom"|"left"|"right", "strength": 0..1, "size": 0..1 } for a live shade under the text, "subjects": [{ "name", "x", "y", "w", "h" }] faces and products as fractions of the photo, which text must stay clear of }. ' +
+  'Photo: a path or URL, or { "source", "focus": [0..1, 0..1] the point the crop keeps, "gradient": true or { "color", "from": "top"|"bottom"|"left"|"right", "strength": 0..1, "size": 0..1 } for a live shade under the text, unless the card has one already, "subjects": [{ "name", "x", "y", "w", "h" }] faces and products as fractions of the photo, which text must stay clear of }. ' +
   'Chart: { "recipe": "ring", "params": { … } } from the infographics skill (or another with "skill"); its place, colours and fonts come from the template; for more room give x, y, w and h too, unless the slot is locked. ' +
   "null leaves a slot out; { \"keep\": true } keeps what the template has there.";
 
@@ -258,6 +258,8 @@ async function setPhoto(work: Card, name: string, slot: TemplateSlot, value: z.i
   const own = (suffix: string) => freeId(`${name}-${suffix}`, ids);
   const layers: Layer[] = [photo];
   if (framed) layers.unshift({ id: own("frame"), name: `${old.name} frame`, type: "shape", shape: { kind: "rect" }, fill: "#D9D9D9", frame: local(frame), ...(effects ? { effects } : {}) } as ShapeLayer);
+  const shaded = value.gradient && siblings.slice(siblings.indexOf(before.placed.get(id)!.layer) + 1).find((l) => shades(l, before.placed.get(l.id)!.box, frame));
+  if (shaded) work.warnings.push(`${artboard.id}: the template's "${shaded.id}" already shades this photo, and "gradient" adds a second shade. Leave gradient out unless it should be darker`);
   if (value.gradient) layers.push({ id: own("gradient"), name: `${old.name} gradient`, type: "shape", shape: { kind: "rect" }, fill: shade(value.gradient === true ? {} : value.gradient, work, slot, frame), frame: local(frame), ...(photo.clip ? { clip: true } : {}) } as ShapeLayer);
   // A mask drawn for the old photo belongs to its place on the card, so it stays there around the new one.
   const at = before.placed.get(id)!.box;
@@ -273,6 +275,13 @@ const bent = ({ quad, warp }: SmartLayer) => !!warp || (!!quad && [[0, 1, 1], [1
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const shift = (b: Box, x: number, y: number): Box => ({ ...b, x: r3(b.x - x), y: r3(b.y - y) });
+
+/** A gradient the template lays over a good part of a photo, live or as pixels. */
+function shades(layer: Layer, box: Box, photo: Box): boolean {
+  const over = intersect(box, photo);
+  const fades = layer.type === "shape" ? typeof layer.fill === "object" && "stops" in layer.fill : layer.type === "image" && COVERING.test(`${layer.id} ${layer.name}`.toLowerCase());
+  return layer.visible !== false && fades && !!over && over.w * over.h >= photo.w * photo.h * 0.25;
+}
 
 /** A colour that fades out from one side: the side the text is on, unless told. */
 function shade(g: z.infer<typeof Gradient>, { card }: Card, slot: TemplateSlot, frame: Box): ShapeLayer["fill"] {
