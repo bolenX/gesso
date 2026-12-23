@@ -1,0 +1,33 @@
+{
+ "description": "Three icons as live shapes, each with a label, and two dividers",
+ "doc": {
+  "id": "card",
+  "revision": 0,
+  "assets": {"sans": {"uri": "fixture:sans", "kind": "font", "family": "Example Sans"}},
+  "artboards": [{"id": "a", "name": "Card", "frame": {"x": 0, "y": 0, "w": 600, "h": 600}, "background": "#FFFFFF", "layers": []}]
+ },
+ "steps": [
+  {
+   "recipe": "icon-row",
+   "params": {
+    "artboard": "a",
+    "x": 50,
+    "y": 50,
+    "w": 500,
+    "h": 500,
+    "icons": [
+     "<svg viewBox=\"0 0 24 24\"><path d=\"M4 4h16v16H4z\"/></svg>",
+     "<svg viewBox=\"0 0 24 24\"><path d=\"M12 3l9 18H3z\"/></svg>",
+     "<svg viewBox=\"0 0 24 24\"><path d=\"M3 9h18v6H3z\"/></svg>"
+    ],
+    "labels": ["Plan", "Build", "Check"]
+   }
+  }
+ ],
+ "checks": [
+  {"what": "three icons", "count": {"selector": ".icon", "equals": 3}},
+  {"what": "three labels, tagged for the template's icon-label rule", "count": {"selector": ".icon-label", "equals": 3}},
+  {"what": "a divider before the second", "field": {"target": "#icons-divider-1", "path": "name", "equals": "Divider"}}, {"what": "none after the last", "count": {"selector": "#icons-divider-3", "equals": 0}},
+  {"what": "nothing overflows, splits or is too small", "preflight": {"maxErrors": 0, "maxWarnings": 0}}
+ ]
+}

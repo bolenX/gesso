@@ -36,5 +36,6 @@ export { clippingMap, matteMap, matteReport, cellDifference, cropRendered, diffe
 export { alignTo, blendWeights, stackMasks, type Alignment, type Rgba } from "./stack.js";
 export { refineMask, computeCalculations } from "./masks.js";
 export { fontFor, loadFonts, missingFonts, postscriptName, type FontChoice, type LoadedFont, type LoadedFonts, type MissingFont } from "./docFonts.js";
+export { capHeight } from "./letterHeight.js";
 export { combinePaths, type PathPart } from "./paths.js";
 export { svgShapes, type SvgShapeOptions, type SvgShapes } from "./svgShapes.js";

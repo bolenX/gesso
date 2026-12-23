@@ -1,0 +1,19 @@
+{
+ "description": "4.6 is four full dials and one that's 60% full",
+ "doc": {
+  "id": "card",
+  "revision": 0,
+  "assets": {"sans": {"uri": "fixture:sans", "kind": "font", "family": "Example Sans"}},
+  "artboards": [{"id": "a", "name": "Card", "frame": {"x": 0, "y": 0, "w": 600, "h": 600}, "background": "#FFFFFF", "layers": []}]
+ },
+ "steps": [
+  {"recipe": "dials", "params": {"artboard": "a", "x": 50, "y": 50, "w": 500, "h": 500, "value": 4.6, "total": 5, "number": "4.6", "label": "out of 5", "numberSize": 80}}
+ ],
+ "checks": [
+  {"what": "the fifth is named for its part", "field": {"target": "#dials-dial-5", "path": "name", "equals": "Dial 60%"}},
+  {"what": "the last one is 60% of a turn", "field": {"target": "#dials-dial-5", "path": "shape.sweep", "equals": 216}},
+  {"what": "the fourth is a whole circle", "field": {"target": "#dials-dial-4", "path": "shape.kind", "equals": "ellipse"}},
+  {"what": "five dials, a track behind the last, and two texts, in a group", "count": {"selector": "*", "equals": 9}},
+  {"what": "nothing overflows, splits or is too small", "preflight": {"maxErrors": 0, "maxWarnings": 0}}
+ ]
+}

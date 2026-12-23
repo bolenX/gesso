@@ -15,7 +15,7 @@ import { DOC_FORMAT } from "./format.js";
 import { prepareJob } from "./gen.js";
 import { importAsset, readSource } from "./import.js";
 import { loadSkills } from "./skills.js";
-import { describeRecipes, instantiate } from "./recipes.js";
+import { buildOps, describeRecipes } from "./recipes.js";
 import { preflight } from "./preflight.js";
 import { findSlices, renderSlice } from "./slices.js";
 import { batch, hideLayers, only, stamp } from "./production.js";
@@ -675,6 +675,9 @@ export function createServer({
     },
   );
 
+  /** Icons a recipe draws may be files or links, as in svg_import. */
+  const recipeSources = { loader, svg: async (source: string) => Buffer.from((await readSource({ source }, baseDir, confined, uploadUrl)).bytes).toString("utf8") };
+
   register(
     "skill_apply",
     {
@@ -699,9 +702,10 @@ export function createServer({
           return error(names.length ? `No recipe "${recipeName}" in ${skill.name}. Recipes: ${names.join(", ")}` : `${skill.name} has no recipes; follow its steps with canvas_patch`);
         }
         const history = store.history(doc);
-        const ops = instantiate(recipe, params, history.head);
+        const { head } = history;
+        const ops = await buildOps(recipe, params, head, recipeSources);
         if (dryRun) return json({ ops });
-        const result = history.apply(Patch.parse({ doc, baseRevision: baseRevision ?? history.head.revision, ops }), author, { selection: store.selection(doc) });
+        const result = history.apply(Patch.parse({ doc, baseRevision: baseRevision ?? head.revision, ops }), author, { selection: store.selection(doc) });
         if (isConflict(result)) return error(`Stale baseRevision; the document is at revision ${history.head.revision}.`);
         store.save(doc);
         const tree = outline(history.head);
