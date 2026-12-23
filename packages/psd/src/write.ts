@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { adjustmentAssets, displayRuns, FONT_FEATURES, gradientAngle, isPrimitive, strokeCap, xmpPacket, type AdjustmentLayer, type Artboard, type BlendMode, paintColor, type Doc, type Effect, type Layer, type Paint, type Shape, type TextLayer, type TextRun } from "@gesso/core";
-import { compose, defaultAssetLoader, fontFor, loadFonts, postscriptName, renderArtboard, renderLayerParts, settleDoc, transformPoint, type Affine, type AssetLoader, type Box, type Backdrop, type LayerPart, type LoadedFont, type Rendered } from "@gesso/render";
+import { compose, defaultAssetLoader, fontFor, loadFonts, postscriptName, renderArtboard, renderLayerParts, resolveFrame, settleDoc, transformPoint, type Affine, type AssetLoader, type Box, type Backdrop, type LayerPart, type LoadedFont, type Rendered } from "@gesso/render";
 import {
   writePsdUint8Array,
   type AdjustmentLayer as PsdAdjustment,
@@ -22,7 +22,8 @@ import { toBezierMesh } from "./warp.js";
 // rendered pixels, so the file looks right before Photoshop re-renders text.
 // Smart layers become embedded smart objects: each symbol is written as its own
 // PSD inside the file and placed with its corner pin, so double-clicking it in
-// Photoshop opens the symbol with its live layers. Image layers whose filters all
+// Photoshop opens the symbol with its live layers; a symbol that only holds a photo
+// embeds the photo's own file instead. Image layers whose filters all
 // exist in Photoshop become smart objects with live smart filters; distorted (quad)
 // layers become smart objects pinned by their corners, and warped layers smart
 // objects with a custom warp, so text and shapes inside stay editable. Filters
@@ -65,11 +66,18 @@ export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdR
 
   // Each placed symbol is written once as an embedded PSD.
   const linkedFiles: LinkedFile[] = [];
-  const symbolFiles = new Map<string, string>();
+  const symbolFiles: Ctx["symbolFiles"] = new Map();
   /** What will look different inside smart objects, wherever they're placed. */
   const nested: string[] = [];
   for (const symbolId of placedSymbols(doc)) {
     const symbol = doc.symbols![symbolId]!;
+    const photo = await photoFile(symbol, doc, options.loader ?? defaultAssetLoader());
+    if (photo) {
+      const id = guid(`symbol:${symbol.id}`);
+      symbolFiles.set(symbol.id, { id, density: photo.density });
+      linkedFiles.push({ id, name: `${symbol.name.replace(/\.(jpe?g|png)$/i, "")}.${photo.ext}`, type: photo.type, creator: "\0\0\0\0", data: photo.data });
+      continue;
+    }
     const inner: Doc = {
       id: symbol.id,
       revision: doc.revision,
@@ -89,7 +97,7 @@ export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdR
     warnings.push(...result.warnings.map((w) => `symbol "${symbol.id}": ${w}`));
     nested.push(...Object.values(result.known).flat());
     const id = guid(`symbol:${symbol.id}`);
-    symbolFiles.set(symbol.id, id);
+    symbolFiles.set(symbol.id, { id });
     linkedFiles.push({ id, name: `${symbol.name}.psd`, type: "8BPS", creator: "8BIM", data: result.bytes });
   }
 
@@ -215,7 +223,8 @@ type Ctx = {
   oy: number;
   width: number;
   warnings: string[];
-  symbolFiles: Map<string, string>;
+  /** The embedded file of each symbol, and the photo's pixels per inch when it's a photo's own file. */
+  symbolFiles: Map<string, { id: string; density?: number }>;
   artboard: string;
   /** Background blurs from the flattened render, baked into pixel layers. */
   backdrops?: Map<string, Backdrop>;
@@ -453,14 +462,16 @@ function toPsdLayer(layer: Layer, ctx: Ctx): PsdLayer {
       Object.assign(out, pixelData(part, ctx));
       const [w, h] = ctx.doc.symbols![layer.symbol]!.size;
       const transform = part.quad!.flatMap(([x, y]) => [x + ctx.ox, y + ctx.oy]);
+      const { id, density } = ctx.symbolFiles.get(layer.symbol)!;
       out.placedLayer = {
-        id: ctx.symbolFiles.get(layer.symbol)!,
+        id,
         placed: guid(`placed:${ctx.artboard}:${layer.id}`),
         type: "raster",
         transform,
         nonAffineTransform: transform,
         width: w,
         height: h,
+        ...(density ? { resolution: { value: density, units: "Density" as const } } : {}),
       };
       return out;
     }
@@ -490,6 +501,29 @@ function placedSymbols(doc: Doc): string[] {
   };
   for (const artboard of doc.artboards) visit(artboard.layers);
   return [...found];
+}
+
+const PLAIN_IMAGE = new Set(["id", "name", "type", "asset", "fit", "focus", "frame", "meta", "visible", "locked", "alt"]);
+
+/**
+ * The photo's own file, when that's all a symbol holds: Photoshop embeds a placed photo that way, and it's a
+ * fraction of the size of its pixels as layers. Undefined when the file alone could look different: other layers,
+ * a crop or an effect, a turned photo, or colours in another space than sRGB.
+ */
+async function photoFile(symbol: NonNullable<Doc["symbols"]>[string], doc: Doc, loader: AssetLoader): Promise<{ data: Uint8Array; type: string; ext: string; density: number } | undefined> {
+  const [layer, ...others] = symbol.layers;
+  if (others.length || layer?.type !== "image" || layer.visible === false) return undefined;
+  if (Object.entries(layer).some(([key, value]) => value !== undefined && !PLAIN_IMAGE.has(key))) return undefined;
+  const { x, y, w, h } = resolveFrame(layer.frame, { x: 0, y: 0, w: symbol.size[0], h: symbol.size[1] });
+  const asset = doc.assets[layer.asset];
+  if (!asset || x || y || w !== symbol.size[0] || h !== symbol.size[1]) return undefined;
+  const data = await loader(asset);
+  const meta = await sharp(data).metadata().catch(() => undefined);
+  if (!meta || (meta.format !== "jpeg" && meta.format !== "png") || meta.width !== w || meta.height !== h) return undefined;
+  if ((meta.orientation ?? 1) !== 1 || meta.space !== "srgb" || meta.depth !== "uchar") return undefined;
+  if (meta.icc && !/s\0?R\0?G\0?B/.test(meta.icc.toString("latin1"))) return undefined;
+  if (symbol.background && meta.hasAlpha) return undefined;
+  return { data, density: meta.density ?? 72, ...(meta.format === "jpeg" ? { type: "JPEG", ext: "jpg" } : { type: "png ", ext: "png" }) };
 }
 
 /** Deterministic GUIDs, so the same document always writes the same file. */
@@ -992,13 +1026,13 @@ function textTransform(part: LayerPart, x: number, y: number, ctx: Ctx): number[
   return [a, b, c, d, e + ctx.ox, f + ctx.oy];
 }
 
-/** Distorted and warped text and shapes are written as pixels: Photoshop's warp data can't be written here. */
 /** A warning about something that will look different in Photoshop, so the health check expects it. */
 function differs(ctx: Ctx, message: string): void {
   ctx.warnings.push(message);
   ctx.known.push(message);
 }
 
+/** Distorted and warped text and shapes are written as pixels: Photoshop's warp data can't be written here. */
 function distorted(layer: Layer, ctx: Ctx): boolean {
   if (layer.filters?.length) return true; // with filters Photoshop has, it's a smart object by now
   if (!layer.warp && !layer.quad) return false;
