@@ -20,7 +20,7 @@ The `fit-text` recipe does this. The text wraps within the frame and shrinks onl
 ## Line breaks
 
 - **Break by sense,** not by width. "Summer sale / ends Sunday" beats "Summer sale ends / Sunday". Put manual breaks (`\n`) in the content for headlines.
-- **No orphans.** A last line of one short word looks broken. Rewrap, or adjust the frame width by a few percent.
+- **No orphans.** A last line of one short word looks broken. Rewrap, adjust the frame width by a few percent, or join the last two words with a no-break space (U+00A0). `canvas_inspect` with `preflight: true` finds them, and `textFit: true` lists every line as it falls.
 - **Rag.** Keep the right edge of left-aligned text roughly even. Avoid a long line followed by a short one in headlines.
 
 ## When the text doesn't fit

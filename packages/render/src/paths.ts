@@ -59,13 +59,83 @@ export function pathData(paths: Subpath[], places = 3): string {
 
 /**
  * The same area with every hole's outline running against the one around it, so it fills the same under the
- * non-zero rule, which SVG and the PSDs written here use. Consumes the path.
+ * non-zero rule, which SVG and the PSDs written here use. Outlines that cross each other can't be turned to do
+ * that: they're redrawn as the edges of the area, or with `keep` left as they are. Consumes the path.
  */
-export function wound(path: Path): Path {
-  const out = path.makeAsWinding();
-  if (!out) return path;
+export function wound(ck: CanvasKit, path: Path, keep = false): { path: Path; how: "turned" | "redrawn" | "kept" } {
+  const paths = cubicPaths(ck, path);
+  // Every outline is held against every other, which would take minutes for a drawing of thousands.
+  const detail = paths.reduce((n, p) => n + p.points.length, 0);
+  const turned = paths.length <= 400 && paths.length * detail <= 5_000_000 && detail <= 60_000 ? parse(ck, turnHoles(ck, paths)) : null;
+  if (turned && sameArea(ck, path, turned)) {
+    path.delete();
+    return { path: turned, how: "turned" };
+  }
+  turned?.delete();
+  const redrawn = keep ? undefined : redraw(path);
+  if (!redrawn) return { path, how: "kept" };
   path.delete();
+  return { path: redrawn, how: "redrawn" };
+}
+
+const parse = (ck: CanvasKit, paths: Subpath[]) => (paths.length ? ck.Path.MakeFromSVGString(pathData(paths, 6)) : null);
+
+function redraw(path: Path): Path | undefined {
+  const apart = path.copy();
+  const out = apart.simplify() ? apart.makeAsWinding() : null;
+  apart.delete();
+  return out ?? undefined;
+}
+
+/** Turns each outline by how many others it lies inside: the outermost one way, the ones in those the other, and so on. */
+function turnHoles(ck: CanvasKit, paths: Subpath[]): Subpath[] {
+  const areas = paths.map((p) => parse(ck, [{ ...p, closed: true }]));
+  const around = paths.map(alongside);
+  const boxes = around.map(boxOf);
+  const samples = around.map((points) => points.filter((_, k) => k % Math.ceil(points.length / 64) === 0));
+  const out = paths.map((p, i) => {
+    const depth = areas.filter((area, j) => j !== i && area && overlap(boxes[i]!, boxes[j]!) && samples[i]!.filter(([x, y]) => area.contains(x, y)).length > samples[i]!.length / 2).length;
+    const clockwise = signedArea(around[i]!) > 0;
+    if (clockwise === (depth % 2 === 0)) return p;
+    const pairs = Array.from({ length: p.points.length / 2 }, (_, k) => [p.points[2 * k]!, p.points[2 * k + 1]!]);
+    return { ...p, points: pairs.reverse().flat() };
+  });
+  areas.forEach((area) => area?.delete());
   return out;
+}
+
+/** Points along an outline, four to a piece. */
+function alongside({ points: p }: Subpath): Array<[number, number]> {
+  const out: Array<[number, number]> = [[p[0]!, p[1]!]];
+  for (let i = 2; i < p.length; i += 6) {
+    for (const t of [0.25, 0.5, 0.75, 1]) {
+      const at = (k: number) => (1 - t) ** 3 * p[i - 2 + k]! + 3 * (1 - t) ** 2 * t * p[i + k]! + 3 * (1 - t) * t * t * p[i + 2 + k]! + t ** 3 * p[i + 4 + k]!;
+      out.push([at(0), at(1)]);
+    }
+  }
+  return out;
+}
+
+type Edges = [number, number, number, number];
+const boxOf = (points: Array<[number, number]>) => points.reduce<Edges>(([l, t, r, b], [x, y]) => [Math.min(l, x), Math.min(t, y), Math.max(r, x), Math.max(b, y)], [Infinity, Infinity, -Infinity, -Infinity]);
+const overlap = (a: Edges, b: Edges) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+
+const signedArea = (points: Array<[number, number]>) => points.reduce((sum, [x, y], i) => sum + x * points[(i + 1) % points.length]![1] - points[(i + 1) % points.length]![0] * y, 0);
+
+/** Whether two paths fill the same points of a grid laid over them, and of one over each outline, for small details. */
+function sameArea(ck: CanvasKit, a: Path, b: Path): boolean {
+  const same = ([l, t, r, bottom]: number[], n: number) => {
+    for (let i = 0; i < n * n; i++) {
+      const [x, y] = [l! + (((i % n) + 0.5) / n) * (r! - l!), t! + ((Math.floor(i / n) + 0.5) / n) * (bottom! - t!)];
+      if (a.contains(x, y) !== b.contains(x, y)) return false;
+    }
+    return true;
+  };
+  // An outline with nothing over or in it fills the same whichever way it runs.
+  const boxes = cubicPaths(ck, a).map((p) => boxOf(alongside(p)));
+  const mixed = boxes.filter((box, i) => boxes.some((other, j) => j !== i && overlap(box, other)));
+  if (!mixed.length && a.getFillType().value === ck.FillType.Winding.value) return true;
+  return same([...a.computeTightBounds()], 48) && mixed.every((box) => same(box, 12));
 }
 
 /** Part of a drawing's outline: SVG path data filled by one rule, and how it joins the parts before it. */
@@ -90,7 +160,7 @@ export async function combinePaths(parts: PathPart[]): Promise<string> {
     result = combined;
   }
   if (!result) return "";
-  const path = wound(result);
+  const { path } = wound(ck, result);
   const d = pathData(cubicPaths(ck, path), 2);
   path.delete();
   return d;

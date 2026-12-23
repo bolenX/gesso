@@ -810,7 +810,7 @@ function byHand(layer: TextLayer, ctx: Ctx): void {
   const all = { ...layer.style.features };
   for (const run of layer.runs ?? []) for (const [tag, on] of Object.entries(run.features ?? {})) all[tag] ||= on;
   const on = FONT_FEATURES.filter((tag) => all[tag] && tag !== "kern" && tag !== "liga").map((tag) => names[tag] ?? `Stylistic Set ${Number(tag.slice(2))}`);
-  if (on.length) ctx.warnings.push(`text "${layer.id}": turn on ${on.join(", ")} in Photoshop (Character panel menu › OpenType); a PSD can't carry ${on.length > 1 ? "them" : "it"}, so the letters change if the text is edited`);
+  if (on.length) ctx.warnings.push(`text "${layer.id}": turn on ${on.join(", ")} in Photoshop (Character panel menu › OpenType); Gesso can't write ${on.length > 1 ? "them" : "it"} into a PSD yet, so the letters change once the text is edited there`);
 }
 
 /** Paragraph spacing as Photoshop paragraph runs. The first starts at the top and the last ends the text, so neither gets any there. */

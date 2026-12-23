@@ -208,11 +208,18 @@ const round2 = (v: number) => Math.round(v * 100) / 100;
 const roundBox = (b: Box): Box => ({ x: round2(b.x), y: round2(b.y), w: round2(b.w), h: round2(b.h) });
 const hasAfter = (layers: Layer[]): boolean => layers.some((l) => l.after || (l.type === "group" && hasAfter(l.children)));
 
+/** Whether a line that ends here breaks a word in two. Scripts written without spaces break between any letters. */
+function splitsWord(text: string, end: number, next: number | undefined): boolean {
+  if (next === undefined || next !== end) return false;
+  const [before, after] = [text.slice(0, end).match(/[\p{L}\p{N}\p{M}]$/u)?.[0], text.slice(end).match(/^[\p{L}\p{N}\p{M}]/u)?.[0]];
+  return Boolean(before && after) && ![before!, after!].some((c) => /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}\u30fc]/u.test(c));
+}
+
 type MeasuredText = {
   size: number;
   box: Box;
   ink: Box | undefined;
-  lines: Array<{ text: string; baseline: number; ended: boolean; ink: Box | undefined }>;
+  lines: Array<{ text: string; baseline: number; ended: boolean; splits: boolean; ink: Box | undefined }>;
   /** How far the text runs past the bottom of its box, in px. */
   over: number;
 };
@@ -224,8 +231,8 @@ export type TextFit = {
   size: number;
   /** The box around the letters themselves; missing when there's nothing to see. */
   ink: Box | undefined;
-  /** Top to bottom. `ended` lines stop at a line break or the end; the others ran out of room. */
-  lines: Array<{ text: string; ink: Box | undefined; baseline?: number; ended: boolean }>;
+  /** Top to bottom. `ended` lines stop at a line break or the end; the others ran out of room, and `splits` ones did so inside a word. */
+  lines: Array<{ text: string; ink: Box | undefined; baseline?: number; ended: boolean; splits?: boolean }>;
   /** How far it runs past the bottom of its box. */
   overflow?: number;
 };
@@ -609,7 +616,7 @@ class Compositor {
         }
         if (layer.type === "shape" && (!isPrimitive(layer.shape) || layer.stroke?.dash)) {
           // The outline in artboard pixels, for vector output. Dashes start where the outline does, so a dashed shape gives its own too.
-          const path = layer.shape.kind === "compound" ? wound(this.shapePath(layer.shape, part.box)) : this.outline(layer.shape, part.box);
+          const path = layer.shape.kind === "compound" ? wound(this.ck, this.shapePath(layer.shape, part.box)).path : this.outline(layer.shape, part.box);
           part.paths = cubicPaths(this.ck, path);
           if (layer.shape.kind === "compound") part.svgPath = pathData(part.paths);
           path.delete();
@@ -1651,6 +1658,7 @@ class Compositor {
       baseline: box.y + l.baseline,
       // Ended by a line break rather than by running out of room.
       ended: i === laid.lines.length - 1 || /[\n\u2028]/.test(text.slice(l.end, laid.lines[i + 1]!.start)),
+      splits: splitsWord(text, l.end, laid.lines[i + 1]?.start),
       ink: undefined as Box | undefined,
     }));
     for (const { para, left, top } of laid.drawn) {
@@ -1680,7 +1688,7 @@ class Compositor {
             layer: layer.id,
             size,
             ink: place(ink),
-            lines: lines.map((l) => ({ text: l.text, ink: place(l.ink), ...(matrix ? {} : { baseline: round2(l.baseline) }), ended: l.ended })),
+            lines: lines.map((l) => ({ text: l.text, ink: place(l.ink), ...(matrix ? {} : { baseline: round2(l.baseline) }), ended: l.ended, ...(l.splits ? { splits: true } : {}) })),
             ...(over ? { overflow: round2(over) } : {}),
           });
         }

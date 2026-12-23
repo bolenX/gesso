@@ -50,6 +50,7 @@ const tools = [
   ["canvas_batch", "Run a document as a template over a folder of images or rows of data"],
   ["canvas_align", "Auto-Align Layers: line up exposures of the same scene"],
   ["canvas_stack", "Auto-Blend Layers: merge a focus stack or an exposure bracket"],
+  ["svg_import", "Add an SVG icon or logo as live shapes"],
   ["artboard_create", "Add a size, or adapt an artboard to one"],
   ["font_list", "Find installed fonts"],
   ["skill_read", "Read a skill: the workflow, its recipes and its checks"],

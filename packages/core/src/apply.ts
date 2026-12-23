@@ -29,9 +29,13 @@ const FROZEN_PATHS = new Set(["id", "type"]);
 export function applyOps(doc: Doc, ops: Patch["ops"], options: ApplyOptions = {}): Applied {
   const next = structuredClone(doc);
   const changed = new Set<string>();
+  const moved = new Set<string>();
   ops.forEach((op, i) => {
     try {
-      for (const id of applyOp(next, op, options.selection ?? [])) changed.add(id);
+      for (const id of applyOp(next, op, options.selection ?? [])) {
+        changed.add(id);
+        if (op.op === "set" && /^frame(\.(x|y|anchor|margin))?$/.test(op.path)) moved.add(id);
+      }
     } catch (err) {
       if (err instanceof PatchError && err.opIndex === undefined) throw new PatchError(err.message, i);
       throw err;
@@ -45,8 +49,13 @@ export function applyOps(doc: Doc, ops: Patch["ops"], options: ApplyOptions = {}
   }
   const errors = semanticErrors(parsed.data);
   if (errors.length > 0) throw new PatchError(errors.join("; "));
-  return { doc: parsed.data, changed: [...changed], warnings: [] };
+  const warnings = [...moved].flatMap((id) => {
+    const after = select(parsed.data, `#${id}`).find((m) => m.layer.after)?.layer.after;
+    return after ? [`"${id}" is placed after "${after.layer}", so its frame only gives its size; change "after.gap" to move it, or set "after" to null to place it by its frame`] : [];
+  });
+  return { doc: parsed.data, changed: [...changed], warnings };
 }
+
 
 function applyOp(doc: Doc, op: Op, selection: string[]): string[] {
   switch (op.op) {
@@ -264,7 +273,8 @@ function locateIn(layers: Layer[], id: string): { siblings: Layer[]; index: numb
   return undefined;
 }
 
-function layerIds(layers: Layer[]): string[] {
+/** The ids of these layers and everything inside them. */
+export function layerIds(layers: Layer[]): string[] {
   return layers.flatMap((l) => [l.id, ...(l.type === "group" ? layerIds(l.children) : [])]);
 }
 

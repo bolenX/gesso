@@ -27,6 +27,14 @@ describe("a layer placed after a text", () => {
     expect(() => applyOps(doc(text("headline"), text("word", after("headline"))), [{ op: "remove", target: "#headline" }])).toThrow(/"headline", which isn't there/);
   });
 
+  it("warns when a patch moves it by its frame, which only gives its size", () => {
+    const d = doc(text("headline"), text("word", after("headline")));
+    const move = (path: string, value: unknown) => ({ op: "set" as const, target: "#word", path, value });
+    expect(applyOps(d, [move("frame.x", 50)]).warnings).toEqual([expect.stringMatching(/"word" is placed after "headline".*"after" to null/)]);
+    expect(applyOps(d, [move("frame.w", 50)]).warnings).toEqual([]);
+    expect(applyOps(d, [move("frame.x", 50), move("after", null)]).warnings).toEqual([]);
+  });
+
   it("shows in the outline, and keeps its gap in proportion at other sizes", () => {
     const d = doc(text("headline"), text("word", after("headline", 22)));
     expect(outline(d)).toMatch(/word.*after headline \+22px/);

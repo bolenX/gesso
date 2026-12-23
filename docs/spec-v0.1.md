@@ -102,8 +102,8 @@ type Mask =
 | Type | Key fields |
 | --- | --- |
 | `image` | `asset`, `fit` (cover, contain, fill), `focus` point for crops |
-| `shape` | `rect` (with radius), `ellipse` or SVG `path`; `fill`, `stroke` |
-| `text` | `content`, `style` (font, size, weight, tracking, leading, fill, align), `box` (point or area with shrink-to-fit), `direction` (ltr, rtl) |
+| `shape` | `rect` (one radius or one per corner), `ellipse`, `arc`, `pie`, `grid`, SVG `path` or `compound`; `fill`, `stroke` (with caps, joins and dashes) |
+| `text` | `content`, `style` (font, size, weight, tracking, leading, fill, align, OpenType features, paragraph spacing), `box` (point or area with shrink-to-fit), `direction` (ltr, rtl) |
 | `adjustment` | brightness-contrast, hue-saturation, curves, levels (more in v0.2) |
 | `group` | `children`, `isolation` (pass-through or isolate) |
 
@@ -180,6 +180,7 @@ Agents work through a small MCP tool surface and edit with atomic, ID-addressed 
 | `artboard_create` | New artboard from a preset or size; `duplicate` with reflow |
 | `canvas_export` | PNG per artboard, PSD, manifest |
 | `asset_import` | From URL or path; returns asset ID, size and an auto description |
+| `svg_import` | An SVG icon or logo as live shapes |
 | `canvas_history` | List revisions, revert, fork variants |
 | `gen_prepare` | Build a provider-neutral generative job spec (see Generative broker) |
 

@@ -94,7 +94,7 @@ describe("hosted sign-in (OAuth)", () => {
     // Read-only tools say so; tools that change things ask first. The app directories require every hint, on every tool.
     const all = (await client.listTools()).tools;
     const tools = all.filter((t) => t.name !== FILE_TOOL);
-    expect(tools).toHaveLength(21);
+    expect(tools).toHaveLength(22);
     for (const tool of all) {
       expect(tool.annotations?.title, tool.name).toBeTruthy();
       for (const hint of ["readOnlyHint", "destructiveHint", "openWorldHint"] as const) expect(typeof tool.annotations?.[hint], `${tool.name} ${hint}`).toBe("boolean");

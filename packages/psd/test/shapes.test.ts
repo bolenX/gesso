@@ -1,5 +1,5 @@
 import type { Doc, Layer } from "@gesso/core";
-import { renderArtboard, writePdf, writeSvg } from "@gesso/render";
+import { renderArtboard, svgShapes, writePdf, writeSvg } from "@gesso/render";
 import { readPsd, writePsdUint8Array, type BezierPath, type Layer as PsdLayer } from "ag-psd";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -96,6 +96,19 @@ describe("shapes stay live in the PSD and match the render", () => {
     expect(here[(30 + 70) * SIZE + 20 + 70]).toBe(0);
     // Two ellipses of four points each, not dozens of points along the curves.
     expect(written.vectorMask!.paths.map((p) => p.knots.length)).toEqual([4, 4]);
+  });
+
+  it("brings SVG icons in live: lines with their stroke, and fills with their holes", async () => {
+    const icon = async (body: string, attrs = "") => {
+      const { layer } = await svgShapes(`<svg viewBox="0 0 24 24" ${attrs}>${body}</svg>`, { id: "s", name: "S", frame: box });
+      return live(layer);
+    };
+    const { written } = await icon('<path d="M3 11l9-8 9 8"/><path d="M5 10v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V10"/><circle cx="12" cy="14" r="3"/>', 'fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"');
+    expect(written.vectorStroke).toMatchObject({ strokeEnabled: true, fillEnabled: false, lineCapType: "round" });
+    expect(written.vectorMask!.paths.map((p) => p.open)).toEqual([true, true, false]);
+    const { here } = await icon('<path fill-rule="evenodd" d="M2 2h20v20H2zM7 7h10v10H7z"/><circle cx="12" cy="12" r="3"/>');
+    const at = (x: number, y: number) => here[Math.round(30 + y * (140 / 24)) * SIZE + Math.round(25 + x * (140 / 24))];
+    expect([at(4, 4), at(8, 8), at(12, 12)]).toEqual([255, 0, 255]);
   });
 
   it("keeps the hole in a PDF as well", async () => {
