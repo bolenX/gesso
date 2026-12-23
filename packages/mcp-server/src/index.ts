@@ -166,6 +166,8 @@ export type ServerOptions = {
   disabledTools?: ReadonlySet<string>;
   /** Hosted: the server deletes exported PSDs this many hours after export; every PSD export says so. */
   psdHours?: number;
+  /** Hosted: the server deletes a workspace nobody has used for this many days, templates included. */
+  keepDays?: number;
 };
 
 const hours = (n: number) => (n === 1 ? "1 hour" : `${n} hours`);
@@ -199,6 +201,7 @@ export function createServer({
   uploadUrl,
   disabledTools,
   psdHours,
+  keepDays,
 }: ServerOptions = {}): McpServer {
   const { exports, exported } = state;
   const scrub = confined ? scrubber(baseDir) : undefined;
@@ -447,7 +450,7 @@ export function createServer({
     "psd_import",
     {
       description:
-        "Open a Photoshop file as a Gesso document you can edit with canvas_patch. Artboards, groups, text (with mixed styling), shapes, smart objects, adjustments, masks and effects stay editable; pixel layers become images saved in the Gesso folder under imported/. Returns the outline and anything that couldn't be kept.",
+        "Open a Photoshop file as a Gesso document you can edit with canvas_patch. Artboards, groups, text (with mixed styling), shapes, smart objects, adjustments, masks and effects stay editable; pixel layers become images saved in the Gesso folder under imported/. Returns the outline and anything that couldn't be kept. To make new designs in its style, save it as a template next, with template_save.",
       inputSchema: {
         path: z.string().describe("The .psd file: relative to the Gesso folder, or absolute"),
         id: z.string().optional().describe("Document ID; defaults to the file name"),
@@ -574,7 +577,7 @@ export function createServer({
         if (missing.length && !allow) return error(`Not saved: the design is missing fonts, so new designs would be set in others:\n- ${missing.join("\n- ")}\nNext: look for them with font_list ({ "names": [...] }) and add them with asset_import, or ${shelf.howToAdd}. To save without them, pass allowMissingFonts: true.`);
         const { profile: complete, notes } = await completeProfile(parseProfile({ ...profile, name: called }), d, loader, allow);
         const saved = await templates.save(complete, d);
-        return json({ saved: true, template: called, cards: Object.keys(complete.cards), fonts: Object.values(saved.doc.assets).filter((a) => a.kind === "font").map((a) => a.family), profile: complete, ...(notes.length ? { notes } : {}), next: `Make a new design with template_use ({ "template": "${called}", "doc": "a new id", "cards": [...] }); template_get shows the content each card takes` });
+        return json({ saved: true, template: called, cards: Object.keys(complete.cards), fonts: Object.values(saved.doc.assets).filter((a) => a.kind === "font").map((a) => a.family), profile: complete, ...(notes.length ? { notes } : {}), ...(keepDays ? { keep: `Tell the user: this server deletes a workspace that isn't used for ${keepDays} days, templates included, so they should keep the PSD and fonts` } : {}), next: `Make a new design with template_use ({ "template": "${called}", "doc": "a new id", "cards": [...] }); template_get shows the content each card takes` });
       }),
   );
 
@@ -597,7 +600,7 @@ export function createServer({
         if (store.exists(doc) && !replace) return error(`A document called "${doc}" already exists. Next: use another id, change it with canvas_patch, or pass replace: true to start it over.`);
         const recipe = (skill: string, recipeName: string) => {
           const found = skills.find((s) => s.name === skill)?.recipes?.recipes;
-          if (!found?.[recipeName]) throw new Error(found ? `No recipe "${recipeName}" in ${skill}. Recipes: ${Object.keys(found).join(", ")}` : `No skill "${skill}" with recipes`);
+          if (!found?.[recipeName]) throw new Error(found ? `No recipe "${recipeName}" in ${skill}. Recipes: ${Object.keys(found).join(", ")}. Next: use one of those` : `No skill "${skill}" with recipes. Next: skill_read lists the skills`);
           return found[recipeName]!;
         };
         const { doc: made, warnings, fixedText } = await useTemplate(template, { id: doc, content: { cards }, baseDir, loader, confined, uploadUrl, recipe, sources: recipeSources });

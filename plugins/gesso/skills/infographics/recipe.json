@@ -1,0 +1,829 @@
+{
+ "recipes": {
+  "ring": {
+   "description": "One percentage as a ring, with its number in the middle and a label below. Without a label the ring fills the frame.",
+   "params": {
+    "artboard": {"type": "artboard", "description": "The artboard"},
+    "id": {"type": "string", "default": "ring", "description": "Id of the chart's group; its parts start with it"},
+    "x": {"type": "number", "description": "Left edge, in artboard px"},
+    "y": {"type": "number", "description": "Top edge"},
+    "w": {"type": "number", "min": 1, "description": "Width to fill"},
+    "h": {"type": "number", "min": 1, "description": "Height to fill, words included"},
+    "centered": {"type": "boolean", "default": true, "description": "Centre the chart between the frame's top and bottom when it doesn't fill it"},
+    "percent": {"type": "number", "min": 0, "max": 100, "description": "What the band covers"},
+    "number": {"type": "string", "default": null, "description": "Text in the middle, exactly as approved, e.g. \"67%\""},
+    "label": {"type": "string", "default": null, "description": "Text below, exactly as approved"},
+    "color": {"type": "color", "default": "#1F5FBF", "description": "The part that stands for the number"},
+    "trackColor": {"type": "color", "default": "#DDE3EA", "description": "The rest"},
+    "textColor": {"type": "color", "default": "#1A1D21", "description": "Words and numbers"},
+    "font": {"type": "font", "default": null, "description": "Font for the words; the document's first font when left out"},
+    "numberFont": {"type": "font", "default": "{{font}}", "description": "Font for the numbers; the same as font when left out"},
+    "labelSize": {"type": "number", "min": 1, "default": 30, "description": "Label size"},
+    "labelLines": {"type": "number", "integer": true, "min": 1, "default": 1, "description": "Lines to keep room for under the chart"},
+    "gap": {"type": "number", "min": 0, "default": "{{labelSize}}", "description": "Space between the chart and its words"},
+    "diameter": {
+     "type": "number",
+     "min": 1,
+     "default": "{{= min(w, h - has(label) * (gap + labelSize * 1.25 * labelLines))}}",
+     "description": "The ring's size; as large as fits when left out"
+    },
+    "thickness": {"type": "number", "min": 1, "default": "{{= diameter * 0.14}}", "description": "How wide the band is"},
+    "roundEnds": {"type": "boolean", "default": true, "description": "Round the band's ends; tip to tip it still covers exactly the percentage"},
+    "start": {"type": "number", "default": 0, "description": "Where the band starts, in degrees clockwise from the top"},
+    "numberSize": {"type": "number", "min": 1, "default": "{{= (diameter - thickness * 2) * 0.32}}", "description": "Size of the number in the middle"}
+   },
+   "let": {
+    "inner": "{{= diameter - thickness * 2}}",
+    "capAngle": "{{= thickness / (diameter - thickness) * 57.29578}}",
+    "top": "{{= centered * max(0, (h - (diameter + has(label) * (gap + labelSize * 1.25 * labelLines))) / 2)}}"
+   },
+   "ops": [
+    {
+     "op": "insert",
+     "into": "#{{artboard}}",
+     "layer": {
+      "id": "{{id}}",
+      "name": "Ring {{percent}}%",
+      "type": "group",
+      "meta": {"tags": ["chart"]},
+      "frame": {"x": "{{x}}", "y": "{{y}}", "w": "{{w}}", "h": "{{h}}"},
+      "children": []
+     }
+    },
+    {
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-track",
+      "name": "Track",
+      "type": "shape",
+      "shape": {"kind": "arc", "start": 0, "sweep": 360, "thickness": "{{thickness}}"},
+      "fill": "{{trackColor}}",
+      "frame": {"x": "{{= 0 + (w - diameter) / 2}}", "y": "{{top}}", "w": "{{diameter}}", "h": "{{diameter}}"}
+     }
+    },
+    {
+     "if": "{{= percent * roundEnds * (1 - floor(percent / 100))}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-arc",
+      "name": "Arc",
+      "type": "shape",
+      "shape": {"kind": "arc", "start": "{{= start + capAngle}}", "sweep": "{{= max(0.1, percent * 3.6 - capAngle * 2)}}", "thickness": "{{thickness}}", "cap": "round"},
+      "fill": "{{color}}",
+      "frame": {"x": "{{= 0 + (w - diameter) / 2}}", "y": "{{top}}", "w": "{{diameter}}", "h": "{{diameter}}"}
+     }
+    },
+    {
+     "if": "{{= percent * (1 - roundEnds * (1 - floor(percent / 100)))}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-arc",
+      "name": "Arc",
+      "type": "shape",
+      "shape": {"kind": "arc", "start": "{{start}}", "sweep": "{{= percent * 3.6}}", "thickness": "{{thickness}}"},
+      "fill": "{{color}}",
+      "frame": {"x": "{{= 0 + (w - diameter) / 2}}", "y": "{{top}}", "w": "{{diameter}}", "h": "{{diameter}}"}
+     }
+    },
+    {
+     "if": "{{number}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-number",
+      "name": "Number",
+      "type": "text",
+      "content": "{{number}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{numberFont}}", "size": "{{numberSize}}", "leading": "{{= numberSize * 1.25}}", "align": "center", "fill": "{{textColor}}"},
+      "frame": {"x": "{{= 0 + (w - inner) / 2}}", "y": "{{= top + diameter / 2 - numberFont.cap * numberSize / 2}}", "w": "{{inner}}", "h": "{{= numberSize * 1.25}}"}
+     }
+    },
+    {
+     "if": "{{label}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-label",
+      "name": "Label",
+      "type": "text",
+      "content": "{{label}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{font}}", "size": "{{labelSize}}", "leading": "{{= labelSize * 1.25}}", "align": "center", "fill": "{{textColor}}"},
+      "frame": {"x": "{{= 0}}", "y": "{{= top + diameter + gap}}", "w": "{{= w}}", "h": "{{= labelSize * 1.25 * labelLines}}"}
+     }
+    }
+   ]
+  },
+  "ring-pair": {
+   "description": "Two percentages as rings of one size, side by side, with their numbers and labels level.",
+   "params": {
+    "artboard": {"type": "artboard", "description": "The artboard"},
+    "id": {"type": "string", "default": "rings", "description": "Id of the chart's group; its parts start with it"},
+    "x": {"type": "number", "description": "Left edge, in artboard px"},
+    "y": {"type": "number", "description": "Top edge"},
+    "w": {"type": "number", "min": 1, "description": "Width to fill"},
+    "h": {"type": "number", "min": 1, "description": "Height to fill, words included"},
+    "centered": {"type": "boolean", "default": true, "description": "Centre the chart between the frame's top and bottom when it doesn't fill it"},
+    "percents": {"type": "numbers", "min": 0, "max": 100, "minItems": 2, "maxItems": 2, "description": "The two percentages, left to right"},
+    "numbers": {"type": "strings", "items": "percents", "default": null, "description": "Text in the middle of each, exactly as approved"},
+    "labels": {"type": "strings", "items": "percents", "default": null, "description": "Text below each, exactly as approved"},
+    "colors": {"type": "colors", "items": "percents", "default": null, "description": "A colour for each band, when they differ"},
+    "color": {"type": "color", "default": "#1F5FBF", "description": "The part that stands for the number"},
+    "trackColor": {"type": "color", "default": "#DDE3EA", "description": "The rest"},
+    "textColor": {"type": "color", "default": "#1A1D21", "description": "Words and numbers"},
+    "font": {"type": "font", "default": null, "description": "Font for the words; the document's first font when left out"},
+    "numberFont": {"type": "font", "default": "{{font}}", "description": "Font for the numbers; the same as font when left out"},
+    "labelSize": {"type": "number", "min": 1, "default": 30, "description": "Label size"},
+    "labelLines": {"type": "number", "integer": true, "min": 1, "default": 2, "description": "Lines to keep room for under the chart"},
+    "gap": {"type": "number", "min": 0, "default": "{{labelSize}}", "description": "Space between the chart and its words"},
+    "between": {"type": "number", "min": 0, "default": "{{= w * 0.1}}", "description": "Space between the two"},
+    "diameter": {
+     "type": "number",
+     "min": 1,
+     "default": "{{= min((w - between) / 2, h - has(labels) * (gap + labelSize * 1.25 * labelLines))}}",
+     "description": "Both rings' size; as large as fits when left out"
+    },
+    "thickness": {"type": "number", "min": 1, "default": "{{= diameter * 0.14}}", "description": "How wide the band is"},
+    "roundEnds": {"type": "boolean", "default": true, "description": "Round the band's ends; tip to tip it still covers exactly the percentage"},
+    "start": {"type": "number", "default": 0, "description": "Where the band starts, in degrees clockwise from the top"},
+    "numberSize": {"type": "number", "min": 1, "default": "{{= (diameter - thickness * 2) * 0.32}}", "description": "Size of the number in the middle"}
+   },
+   "let": {
+    "inner": "{{= diameter - thickness * 2}}",
+    "capAngle": "{{= thickness / (diameter - thickness) * 57.29578}}",
+    "top": "{{= centered * max(0, (h - (diameter + has(labels) * (gap + labelSize * 1.25 * labelLines))) / 2)}}",
+    "column": "{{= (w - between) / 2}}"
+   },
+   "ops": [
+    {
+     "op": "insert",
+     "into": "#{{artboard}}",
+     "layer": {
+      "id": "{{id}}",
+      "name": "Rings {{percents[0]}}% and {{percents[1]}}%",
+      "type": "group",
+      "meta": {"tags": ["chart"]},
+      "frame": {"x": "{{x}}", "y": "{{y}}", "w": "{{w}}", "h": "{{h}}"},
+      "children": []
+     }
+    },
+    {
+     "forEach": "{{percents}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-{{= i + 1}}",
+      "name": "Ring {{each}}%",
+      "type": "group",
+      "frame": {"x": "{{= i * (column + between)}}", "y": 0, "w": "{{column}}", "h": "{{h}}"},
+      "children": []
+     }
+    },
+    {
+     "forEach": "{{percents}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}-{{= i + 1}}",
+     "layer": {
+      "id": "{{id}}-{{= i + 1}}-track",
+      "name": "Track",
+      "type": "shape",
+      "shape": {"kind": "arc", "start": 0, "sweep": 360, "thickness": "{{thickness}}"},
+      "fill": "{{trackColor}}",
+      "frame": {"x": "{{= 0 + (column - diameter) / 2}}", "y": "{{top}}", "w": "{{diameter}}", "h": "{{diameter}}"}
+     }
+    },
+    {
+     "forEach": "{{percents}}",
+     "if": "{{= each * roundEnds * (1 - floor(each / 100))}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}-{{= i + 1}}",
+     "layer": {
+      "id": "{{id}}-{{= i + 1}}-arc",
+      "name": "Arc",
+      "type": "shape",
+      "shape": {"kind": "arc", "start": "{{= start + capAngle}}", "sweep": "{{= max(0.1, each * 3.6 - capAngle * 2)}}", "thickness": "{{thickness}}", "cap": "round"},
+      "fill": "{{colors[i] | color}}",
+      "frame": {"x": "{{= 0 + (column - diameter) / 2}}", "y": "{{top}}", "w": "{{diameter}}", "h": "{{diameter}}"}
+     }
+    },
+    {
+     "forEach": "{{percents}}",
+     "if": "{{= each * (1 - roundEnds * (1 - floor(each / 100)))}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}-{{= i + 1}}",
+     "layer": {
+      "id": "{{id}}-{{= i + 1}}-arc",
+      "name": "Arc",
+      "type": "shape",
+      "shape": {"kind": "arc", "start": "{{start}}", "sweep": "{{= each * 3.6}}", "thickness": "{{thickness}}"},
+      "fill": "{{colors[i] | color}}",
+      "frame": {"x": "{{= 0 + (column - diameter) / 2}}", "y": "{{top}}", "w": "{{diameter}}", "h": "{{diameter}}"}
+     }
+    },
+    {
+     "forEach": "{{percents}}",
+     "if": "{{numbers}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}-{{= i + 1}}",
+     "layer": {
+      "id": "{{id}}-{{= i + 1}}-number",
+      "name": "Number",
+      "type": "text",
+      "content": "{{numbers[i]}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{numberFont}}", "size": "{{numberSize}}", "leading": "{{= numberSize * 1.25}}", "align": "center", "fill": "{{textColor}}"},
+      "frame": {"x": "{{= 0 + (column - inner) / 2}}", "y": "{{= top + diameter / 2 - numberFont.cap * numberSize / 2}}", "w": "{{inner}}", "h": "{{= numberSize * 1.25}}"}
+     }
+    },
+    {
+     "forEach": "{{percents}}",
+     "if": "{{labels}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}-{{= i + 1}}",
+     "layer": {
+      "id": "{{id}}-{{= i + 1}}-label",
+      "name": "Label",
+      "type": "text",
+      "content": "{{labels[i]}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{font}}", "size": "{{labelSize}}", "leading": "{{= labelSize * 1.25}}", "align": "center", "fill": "{{textColor}}"},
+      "frame": {"x": "{{= 0}}", "y": "{{= top + diameter + gap}}", "w": "{{= column}}", "h": "{{= labelSize * 1.25 * labelLines}}"}
+     }
+    }
+   ]
+  },
+  "bars": {
+   "description": "Values as bars on one baseline, true to scale from zero, with numbers above or inside them, labels below, and an optional dashed line to compare with.",
+   "params": {
+    "artboard": {"type": "artboard", "description": "The artboard"},
+    "id": {"type": "string", "default": "bars", "description": "Id of the chart's group; its parts start with it"},
+    "x": {"type": "number", "description": "Left edge, in artboard px"},
+    "y": {"type": "number", "description": "Top edge"},
+    "w": {"type": "number", "min": 1, "description": "Width to fill"},
+    "h": {"type": "number", "min": 1, "description": "Height to fill, words included"},
+    "values": {"type": "numbers", "min": 0, "minItems": 1, "maxItems": 12, "description": "The values, left to right; the bars' heights keep the same proportions"},
+    "numbers": {"type": "strings", "items": "values", "default": null, "description": "Text for each value, exactly as approved, e.g. [\"26%\", \"13%\"]"},
+    "labels": {"type": "strings", "items": "values", "default": null, "description": "Text under each bar, exactly as approved"},
+    "numbersInside": {"type": "boolean", "default": false, "description": "Put the numbers in the top of their bars instead of above them; a bar too short for its number keeps it above"},
+    "compare": {"type": "number", "min": 0, "default": null, "description": "A value for a dashed line across, such as an average"},
+    "compareLabel": {"type": "string", "default": null, "description": "Text at the line's right end, exactly as approved"},
+    "labelSize": {"type": "number", "min": 1, "default": 30, "description": "Label size"},
+    "labelLines": {"type": "number", "integer": true, "min": 1, "default": 1, "description": "Lines to keep room for under the chart"},
+    "gap": {"type": "number", "min": 0, "default": "{{labelSize}}", "description": "Space between the chart and its words"},
+    "compareRoom": {
+     "type": "number",
+     "min": 0,
+     "default": "{{= has(compareLabel) * min(w * 0.4, (count(compareLabel) * 0.62 + 0.5) * labelSize)}}",
+     "description": "Width kept for that text beside the bars"
+    },
+    "max": {
+     "type": "number",
+     "min": 1e-06,
+     "default": "{{= max(values, compare, 0.000001)}}",
+     "description": "The value the full height stands for; the largest when left out. Give charts that are compared the same one"
+    },
+    "colors": {"type": "colors", "items": "values", "default": null, "description": "A colour for each bar, when they differ"},
+    "color": {"type": "color", "default": "#1F5FBF", "description": "The part that stands for the number"},
+    "textColor": {"type": "color", "default": "#1A1D21", "description": "Words and numbers"},
+    "font": {"type": "font", "default": null, "description": "Font for the words; the document's first font when left out"},
+    "numberFont": {"type": "font", "default": "{{font}}", "description": "Font for the numbers; the same as font when left out"},
+    "compareColor": {"type": "color", "default": "{{textColor}}", "description": "The dashed line and its text"},
+    "insideColor": {"type": "color", "default": "#FFFFFF", "description": "Numbers inside the bars"},
+    "barGap": {"type": "number", "min": 0, "default": "{{= (w - compareRoom) / count(values) * 0.35}}", "description": "Space between bars"},
+    "barWidth": {
+     "type": "number",
+     "min": 1,
+     "default": "{{= (w - compareRoom - barGap * (count(values) - 1)) / count(values)}}",
+     "description": "Every bar's width; what fills the frame when left out"
+    },
+    "radius": {"type": "number", "min": 0, "default": 0, "description": "Rounds the top corners"},
+    "numberSize": {"type": "number", "min": 1, "default": "{{= min(barWidth * 0.4, h * 0.12)}}", "description": "Size of the numbers"}
+   },
+   "let": {
+    "across": "{{= w - compareRoom}}",
+    "base": "{{= h - has(labels) * (gap + labelSize * 1.25 * labelLines)}}",
+    "pad": "{{= numberSize * 0.35}}",
+    "numberCap": "{{= numberFont.cap * numberSize}}",
+    "plot": "{{= base - has(numbers) * (1 - numbersInside) * (numberCap + pad)}}",
+    "left": "{{= (across - barWidth * count(values) - barGap * (count(values) - 1)) / 2}}"
+   },
+   "ops": [
+    {
+     "op": "insert",
+     "into": "#{{artboard}}",
+     "layer": {"id": "{{id}}", "name": "Bars", "type": "group", "meta": {"tags": ["chart"]}, "frame": {"x": "{{x}}", "y": "{{y}}", "w": "{{w}}", "h": "{{h}}"}, "children": []}
+    },
+    {
+     "forEach": "{{values}}",
+     "if": "{{each}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-bar-{{= i + 1}}",
+      "name": "Bar {{each}}",
+      "type": "shape",
+      "shape": {"kind": "rect", "radius": ["{{radius}}", "{{radius}}", 0, 0]},
+      "fill": "{{colors[i] | color}}",
+      "frame": {"x": "{{= left + i * (barWidth + barGap)}}", "y": "{{= base - each * plot / max}}", "w": "{{barWidth}}", "h": "{{= each * plot / max}}"}
+     }
+    },
+    {
+     "if": "{{= has(compare)}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-compare",
+      "name": "Compare {{compare}}",
+      "type": "shape",
+      "shape": {"kind": "path", "d": "M 0 0 H {{across}}"},
+      "stroke": {"paint": "{{compareColor}}", "width": 3, "dash": [12, 10]},
+      "frame": {"x": 0, "y": "{{= base - compare * plot / max}}", "w": "{{across}}", "h": 0}
+     }
+    },
+    {
+     "if": "{{= has(compare) * has(compareLabel)}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-compare-label",
+      "name": "Compare label",
+      "type": "text",
+      "content": "{{compareLabel}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{font}}", "size": "{{labelSize}}", "leading": "{{= labelSize * 1.25}}", "align": "start", "fill": "{{compareColor}}"},
+      "frame": {
+       "x": "{{= across + labelSize * 0.5}}",
+       "y": "{{= base - compare * plot / max - font.cap * labelSize / 2}}",
+       "w": "{{= compareRoom - labelSize * 0.5}}",
+       "h": "{{= labelSize * 1.25}}"
+      }
+     }
+    },
+    {
+     "forEach": "{{values}}",
+     "if": "{{= has(numbers) * (1 - numbersInside * (each * plot / max >= numberCap + pad * 2))}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-number-{{= i + 1}}",
+      "name": "Number",
+      "type": "text",
+      "content": "{{numbers[i]}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{numberFont}}", "size": "{{numberSize}}", "leading": "{{= numberSize * 1.25}}", "align": "center", "fill": "{{textColor}}"},
+      "frame": {
+       "x": "{{= left + i * (barWidth + barGap) - barGap / 2}}",
+       "y": "{{= base - max(each * plot / max, has(compare) * (compare * plot / max >= each * plot / max) * (compare * plot / max <= each * plot / max + pad * 2 + numberCap) * compare * plot / max) - pad - numberCap}}",
+       "w": "{{= barWidth + barGap}}",
+       "h": "{{= numberSize * 1.25}}"
+      }
+     }
+    },
+    {
+     "forEach": "{{values}}",
+     "if": "{{= has(numbers) * numbersInside * (each * plot / max >= numberCap + pad * 2)}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-number-{{= i + 1}}",
+      "name": "Number",
+      "type": "text",
+      "content": "{{numbers[i]}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{numberFont}}", "size": "{{numberSize}}", "leading": "{{= numberSize * 1.25}}", "align": "center", "fill": "{{insideColor}}"},
+      "frame": {"x": "{{= left + i * (barWidth + barGap)}}", "y": "{{= base - each * plot / max + pad}}", "w": "{{barWidth}}", "h": "{{= numberSize * 1.25}}"}
+     }
+    },
+    {
+     "forEach": "{{values}}",
+     "if": "{{labels}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-label-{{= i + 1}}",
+      "name": "Label",
+      "type": "text",
+      "content": "{{labels[i]}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{font}}", "size": "{{labelSize}}", "leading": "{{= labelSize * 1.25}}", "align": "center", "fill": "{{textColor}}"},
+      "frame": {
+       "x": "{{= left + i * (barWidth + barGap) - barGap * 0.4}}",
+       "y": "{{= base + gap}}",
+       "w": "{{= barWidth + barGap * 0.8}}",
+       "h": "{{= labelSize * 1.25 * labelLines}}"
+      }
+     }
+    }
+   ]
+  },
+  "unit-grid": {
+   "description": "A percentage as squares out of 100, filled row by row from the top left.",
+   "params": {
+    "artboard": {"type": "artboard", "description": "The artboard"},
+    "id": {"type": "string", "default": "grid", "description": "Id of the chart's group; its parts start with it"},
+    "x": {"type": "number", "description": "Left edge, in artboard px"},
+    "y": {"type": "number", "description": "Top edge"},
+    "w": {"type": "number", "min": 1, "description": "Width to fill"},
+    "h": {"type": "number", "min": 1, "description": "Height to fill, words included"},
+    "centered": {"type": "boolean", "default": true, "description": "Centre the chart between the frame's top and bottom when it doesn't fill it"},
+    "percent": {"type": "number", "integer": true, "min": 0, "max": 100, "description": "How many of the 100 squares are filled"},
+    "number": {"type": "string", "default": null, "description": "A number below, exactly as approved"},
+    "label": {"type": "string", "default": null, "description": "Text below that, exactly as approved"},
+    "columns": {"type": "number", "integer": true, "options": [4, 5, 10, 20, 25], "default": 10, "description": "Squares in a row"},
+    "color": {"type": "color", "default": "#1F5FBF", "description": "The part that stands for the number"},
+    "trackColor": {"type": "color", "default": "#DDE3EA", "description": "The rest"},
+    "textColor": {"type": "color", "default": "#1A1D21", "description": "Words and numbers"},
+    "font": {"type": "font", "default": null, "description": "Font for the words; the document's first font when left out"},
+    "numberFont": {"type": "font", "default": "{{font}}", "description": "Font for the numbers; the same as font when left out"},
+    "labelSize": {"type": "number", "min": 1, "default": 30, "description": "Label size"},
+    "labelLines": {"type": "number", "integer": true, "min": 1, "default": 1, "description": "Lines to keep room for under the chart"},
+    "gap": {"type": "number", "min": 0, "default": "{{labelSize}}", "description": "Space between the chart and its words"},
+    "numberSize": {"type": "number", "min": 1, "default": "{{= h * 0.12}}", "description": "Size of the number"},
+    "cellGap": {"type": "number", "min": 0, "default": "{{= min(w, h) * 0.012}}", "description": "Space between squares"},
+    "radius": {"type": "number", "min": 0, "default": 0, "description": "Rounds the squares; half their size makes dots"}
+   },
+   "let": {
+    "rows": "{{= 100 / columns}}",
+    "cell": "{{= min((w - cellGap * (columns - 1)) / columns, (h - (has(number) * (gap + numberFont.cap * numberSize) + has(label) * (gap + labelSize * 1.25 * labelLines)) - cellGap * (rows - 1)) / rows)}}",
+    "across": "{{= cell * columns + cellGap * (columns - 1)}}",
+    "chart": "{{= cell * rows + cellGap * (rows - 1)}}",
+    "top": "{{= centered * max(0, (h - (chart + has(number) * (gap + numberFont.cap * numberSize) + has(label) * (gap + labelSize * 1.25 * labelLines))) / 2)}}"
+   },
+   "ops": [
+    {
+     "op": "insert",
+     "into": "#{{artboard}}",
+     "layer": {
+      "id": "{{id}}",
+      "name": "Grid {{percent}} of 100",
+      "type": "group",
+      "meta": {"tags": ["chart"]},
+      "frame": {"x": "{{x}}", "y": "{{y}}", "w": "{{w}}", "h": "{{h}}"},
+      "children": []
+     }
+    },
+    {
+     "if": "{{percent}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-filled",
+      "name": "Filled",
+      "type": "shape",
+      "shape": {"kind": "grid", "columns": "{{columns}}", "rows": "{{rows}}", "gap": "{{cellGap}}", "from": 0, "count": "{{percent}}", "radius": "{{radius}}"},
+      "fill": "{{color}}",
+      "frame": {"x": "{{= (w - across) / 2}}", "y": "{{top}}", "w": "{{across}}", "h": "{{chart}}"}
+     }
+    },
+    {
+     "if": "{{= 100 - percent}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-rest",
+      "name": "Rest",
+      "type": "shape",
+      "shape": {"kind": "grid", "columns": "{{columns}}", "rows": "{{rows}}", "gap": "{{cellGap}}", "from": "{{percent}}", "count": "{{= 100 - percent}}", "radius": "{{radius}}"},
+      "fill": "{{trackColor}}",
+      "frame": {"x": "{{= (w - across) / 2}}", "y": "{{top}}", "w": "{{across}}", "h": "{{chart}}"}
+     }
+    },
+    {
+     "if": "{{number}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-number",
+      "name": "Number",
+      "type": "text",
+      "content": "{{number}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{numberFont}}", "size": "{{numberSize}}", "leading": "{{= numberSize * 1.25}}", "align": "center", "fill": "{{textColor}}"},
+      "frame": {"x": 0, "y": "{{= top + chart + gap}}", "w": "{{w}}", "h": "{{= numberSize * 1.25}}"}
+     }
+    },
+    {
+     "if": "{{label}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-label",
+      "name": "Label",
+      "type": "text",
+      "content": "{{label}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{font}}", "size": "{{labelSize}}", "leading": "{{= labelSize * 1.25}}", "align": "center", "fill": "{{textColor}}"},
+      "frame": {"x": 0, "y": "{{= top + chart + gap + has(number) * (numberFont.cap * numberSize + gap)}}", "w": "{{w}}", "h": "{{= labelSize * 1.25 * labelLines}}"}
+     }
+    }
+   ]
+  },
+  "dials": {
+   "description": "A value as a row of dials, such as 4.6 as four full ones and one 60% full.",
+   "params": {
+    "artboard": {"type": "artboard", "description": "The artboard"},
+    "id": {"type": "string", "default": "dials", "description": "Id of the chart's group; its parts start with it"},
+    "x": {"type": "number", "description": "Left edge, in artboard px"},
+    "y": {"type": "number", "description": "Top edge"},
+    "w": {"type": "number", "min": 1, "description": "Width to fill"},
+    "h": {"type": "number", "min": 1, "description": "Height to fill, words included"},
+    "centered": {"type": "boolean", "default": true, "description": "Centre the chart between the frame's top and bottom when it doesn't fill it"},
+    "value": {"type": "number", "min": 0, "max": 10, "description": "How many dials are filled, in all"},
+    "total": {
+     "type": "number",
+     "integer": true,
+     "min": 1,
+     "max": 10,
+     "default": "{{= max(1, ceil(value))}}",
+     "description": "How many dials there are; just enough when left out (use 5 for a score out of 5)"
+    },
+    "number": {"type": "string", "default": null, "description": "A number below, exactly as approved"},
+    "label": {"type": "string", "default": null, "description": "Text below that, exactly as approved"},
+    "color": {"type": "color", "default": "#1F5FBF", "description": "The part that stands for the number"},
+    "trackColor": {"type": "color", "default": "#DDE3EA", "description": "The rest"},
+    "textColor": {"type": "color", "default": "#1A1D21", "description": "Words and numbers"},
+    "font": {"type": "font", "default": null, "description": "Font for the words; the document's first font when left out"},
+    "numberFont": {"type": "font", "default": "{{font}}", "description": "Font for the numbers; the same as font when left out"},
+    "labelSize": {"type": "number", "min": 1, "default": 30, "description": "Label size"},
+    "labelLines": {"type": "number", "integer": true, "min": 1, "default": 1, "description": "Lines to keep room for under the chart"},
+    "gap": {"type": "number", "min": 0, "default": "{{labelSize}}", "description": "Space between the chart and its words"},
+    "numberSize": {"type": "number", "min": 1, "default": "{{= h * 0.2}}", "description": "Size of the number"},
+    "between": {"type": "number", "min": 0, "default": "{{= w / total * 0.15}}", "description": "Space between dials"},
+    "diameter": {
+     "type": "number",
+     "min": 1,
+     "default": "{{= min((w - between * (total - 1)) / total, h - (has(number) * (gap + numberFont.cap * numberSize) + has(label) * (gap + labelSize * 1.25 * labelLines)))}}",
+     "description": "Each dial's size; as large as fits when left out"
+    }
+   },
+   "let": {
+    "left": "{{= (w - diameter * total - between * (total - 1)) / 2}}",
+    "chart": "{{diameter}}",
+    "top": "{{= centered * max(0, (h - (diameter + has(number) * (gap + numberFont.cap * numberSize) + has(label) * (gap + labelSize * 1.25 * labelLines))) / 2)}}"
+   },
+   "ops": [
+    {
+     "op": "insert",
+     "into": "#{{artboard}}",
+     "layer": {
+      "id": "{{id}}",
+      "name": "Dials {{value}} of {{total}}",
+      "type": "group",
+      "meta": {"tags": ["chart"]},
+      "frame": {"x": "{{x}}", "y": "{{y}}", "w": "{{w}}", "h": "{{h}}"},
+      "children": []
+     }
+    },
+    {
+     "repeat": "{{total}}",
+     "unless": "{{= floor(max(0, min(1, value - i)))}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-track-{{= i + 1}}",
+      "name": "Track",
+      "type": "shape",
+      "shape": {"kind": "ellipse"},
+      "fill": "{{trackColor}}",
+      "frame": {"x": "{{= left + i * (diameter + between)}}", "y": "{{top}}", "w": "{{diameter}}", "h": "{{diameter}}"}
+     }
+    },
+    {
+     "repeat": "{{total}}",
+     "if": "{{= floor(max(0, min(1, value - i)))}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-dial-{{= i + 1}}",
+      "name": "Dial 100%",
+      "type": "shape",
+      "shape": {"kind": "ellipse"},
+      "fill": "{{color}}",
+      "frame": {"x": "{{= left + i * (diameter + between)}}", "y": "{{top}}", "w": "{{diameter}}", "h": "{{diameter}}"}
+     }
+    },
+    {
+     "repeat": "{{total}}",
+     "if": "{{= max(0, min(1, value - i)) * (1 - floor(max(0, min(1, value - i))))}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-dial-{{= i + 1}}",
+      "name": "Dial {{= max(0, min(1, value - i)) * 100}}%",
+      "type": "shape",
+      "shape": {"kind": "pie", "start": 0, "sweep": "{{= max(0, min(1, value - i)) * 360}}"},
+      "fill": "{{color}}",
+      "frame": {"x": "{{= left + i * (diameter + between)}}", "y": "{{top}}", "w": "{{diameter}}", "h": "{{diameter}}"}
+     }
+    },
+    {
+     "if": "{{number}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-number",
+      "name": "Number",
+      "type": "text",
+      "content": "{{number}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{numberFont}}", "size": "{{numberSize}}", "leading": "{{= numberSize * 1.25}}", "align": "center", "fill": "{{textColor}}"},
+      "frame": {"x": 0, "y": "{{= top + chart + gap}}", "w": "{{w}}", "h": "{{= numberSize * 1.25}}"}
+     }
+    },
+    {
+     "if": "{{label}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-label",
+      "name": "Label",
+      "type": "text",
+      "content": "{{label}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{font}}", "size": "{{labelSize}}", "leading": "{{= labelSize * 1.25}}", "align": "center", "fill": "{{textColor}}"},
+      "frame": {"x": 0, "y": "{{= top + chart + gap + has(number) * (numberFont.cap * numberSize + gap)}}", "w": "{{w}}", "h": "{{= labelSize * 1.25 * labelLines}}"}
+     }
+    }
+   ]
+  },
+  "icon-row": {
+   "description": "Two to four icons in a row, each with a label under it, and dividers between them.",
+   "params": {
+    "artboard": {"type": "artboard", "description": "The artboard"},
+    "id": {"type": "string", "default": "icons", "description": "Id of the chart's group; its parts start with it"},
+    "x": {"type": "number", "description": "Left edge, in artboard px"},
+    "y": {"type": "number", "description": "Top edge"},
+    "w": {"type": "number", "min": 1, "description": "Width to fill"},
+    "h": {"type": "number", "min": 1, "description": "Height to fill, words included"},
+    "centered": {"type": "boolean", "default": true, "description": "Centre the chart between the frame's top and bottom when it doesn't fill it"},
+    "icons": {"type": "strings", "minItems": 2, "maxItems": 4, "description": "The icons, left to right: each an SVG's own markup, a path or a URL. They become live shapes"},
+    "labels": {"type": "strings", "items": "icons", "default": null, "description": "Text under each, exactly as approved"},
+    "color": {"type": "color", "default": "#1F5FBF", "description": "The icons"},
+    "strokeWidth": {"type": "number", "min": 0.5, "default": null, "description": "Weight of the icons' lines, in px, so they match; as drawn when left out"},
+    "dividers": {"type": "boolean", "default": true, "description": "Draw a line between them"},
+    "dividerColor": {"type": "color", "default": "#C9D1DA", "description": "The dividers"},
+    "textColor": {"type": "color", "default": "#1A1D21", "description": "Words and numbers"},
+    "font": {"type": "font", "default": null, "description": "Font for the words; the document's first font when left out"},
+    "labelSize": {"type": "number", "min": 1, "default": 30, "description": "Label size"},
+    "labelLines": {"type": "number", "integer": true, "min": 1, "default": 2, "description": "Lines to keep room for under the chart"},
+    "gap": {"type": "number", "min": 0, "default": "{{labelSize}}", "description": "Space between the chart and its words"},
+    "iconSize": {
+     "type": "number",
+     "min": 1,
+     "default": "{{= min(w / count(icons) * 0.5, h - has(labels) * (gap + labelSize * 1.25 * labelLines))}}",
+     "description": "Every icon is fitted into a square of this size"
+    }
+   },
+   "let": {
+    "column": "{{= w / count(icons)}}",
+    "used": "{{= iconSize + has(labels) * (gap + labelSize * 1.25 * labelLines)}}",
+    "top": "{{= centered * max(0, (h - (used)) / 2)}}"
+   },
+   "ops": [
+    {
+     "op": "insert",
+     "into": "#{{artboard}}",
+     "layer": {"id": "{{id}}", "name": "Icon row", "type": "group", "meta": {"tags": ["chart"]}, "frame": {"x": "{{x}}", "y": "{{y}}", "w": "{{w}}", "h": "{{h}}"}, "children": []}
+    },
+    {
+     "forEach": "{{icons}}",
+     "if": "{{= dividers * i}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-divider-{{i}}",
+      "name": "Divider",
+      "type": "shape",
+      "shape": {"kind": "rect"},
+      "fill": "{{dividerColor}}",
+      "frame": {"x": "{{= i * column - 1}}", "y": "{{top}}", "w": 2, "h": "{{used}}"}
+     }
+    },
+    {
+     "forEach": "{{icons}}",
+     "op": "svg",
+     "into": "{{artboard}} #{{id}}",
+     "svg": "{{each}}",
+     "color": "{{color}}",
+     "strokeWidth": "{{strokeWidth}}",
+     "layer": {
+      "id": "{{id}}-icon-{{= i + 1}}",
+      "name": "Icon {{= i + 1}}",
+      "meta": {"tags": ["icon"]},
+      "frame": {"x": "{{= i * column + (column - iconSize) / 2}}", "y": "{{top}}", "w": "{{iconSize}}", "h": "{{iconSize}}"}
+     }
+    },
+    {
+     "forEach": "{{icons}}",
+     "if": "{{labels}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-label-{{= i + 1}}",
+      "name": "Label",
+      "type": "text",
+      "content": "{{labels[i]}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{font}}", "size": "{{labelSize}}", "leading": "{{= labelSize * 1.25}}", "align": "center", "fill": "{{textColor}}"},
+      "frame": {"x": "{{= i * column + column * 0.06}}", "y": "{{= top + iconSize + gap}}", "w": "{{= column * 0.88}}", "h": "{{= labelSize * 1.25 * labelLines}}"},
+      "meta": {"tags": ["icon-label"]}
+     }
+    }
+   ]
+  },
+  "big-number": {
+   "description": "One number set large, with a line of text above it, below it, or both.",
+   "params": {
+    "artboard": {"type": "artboard", "description": "The artboard"},
+    "id": {"type": "string", "default": "number", "description": "Id of the chart's group; its parts start with it"},
+    "x": {"type": "number", "description": "Left edge, in artboard px"},
+    "y": {"type": "number", "description": "Top edge"},
+    "w": {"type": "number", "min": 1, "description": "Width to fill"},
+    "h": {"type": "number", "min": 1, "description": "Height to fill, words included"},
+    "centered": {"type": "boolean", "default": true, "description": "Centre the chart between the frame's top and bottom when it doesn't fill it"},
+    "number": {"type": "string", "description": "The number, exactly as approved, e.g. \"2.4 million\""},
+    "above": {"type": "string", "default": null, "description": "Text above, exactly as approved"},
+    "below": {"type": "string", "default": null, "description": "Text below, exactly as approved"},
+    "align": {"options": ["start", "center", "end"], "default": "center", "description": "Which edge it all lines up on"},
+    "color": {"type": "color", "default": "#1F5FBF", "description": "The number"},
+    "textColor": {"type": "color", "default": "#1A1D21", "description": "Words and numbers"},
+    "font": {"type": "font", "default": null, "description": "Font for the words; the document's first font when left out"},
+    "numberFont": {"type": "font", "default": "{{font}}", "description": "Font for the numbers; the same as font when left out"},
+    "textSize": {"type": "number", "min": 1, "default": 36, "description": "Size of the text above and below"},
+    "aboveLines": {"type": "number", "integer": true, "min": 1, "default": 1, "description": "Lines to keep room for above"},
+    "belowLines": {"type": "number", "integer": true, "min": 1, "default": 1, "description": "Lines to keep room for below"},
+    "gap": {"type": "number", "min": 0, "default": "{{= textSize * 0.9}}", "description": "Space above and below the number"},
+    "numberSize": {
+     "type": "number",
+     "min": 1,
+     "default": "{{= min((h - has(above) * (textSize * 1.25 * aboveLines + gap) - has(below) * (textSize * 1.25 * belowLines + gap)) / numberFont.cap, w / count(number) * 1.5)}}",
+     "description": "Size of the number; about what fills the frame when left out"
+    }
+   },
+   "let": {
+    "over": "{{= has(above) * (textSize * 1.25 * aboveLines - textSize * (1.25 - font.cap) + gap)}}",
+    "top": "{{= centered * max(0, (h - (over + numberFont.cap * numberSize + has(below) * (gap + textSize * 1.25 * belowLines))) / 2)}}",
+    "numberTop": "{{= top + over}}"
+   },
+   "ops": [
+    {
+     "op": "insert",
+     "into": "#{{artboard}}",
+     "layer": {
+      "id": "{{id}}",
+      "name": "Number {{number}}",
+      "type": "group",
+      "meta": {"tags": ["chart"]},
+      "frame": {"x": "{{x}}", "y": "{{y}}", "w": "{{w}}", "h": "{{h}}"},
+      "children": []
+     }
+    },
+    {
+     "if": "{{above}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-above",
+      "name": "Above",
+      "type": "text",
+      "content": "{{above}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{font}}", "size": "{{textSize}}", "leading": "{{= textSize * 1.25}}", "align": "{{align}}", "fill": "{{textColor}}"},
+      "frame": {"x": 0, "y": "{{top}}", "w": "{{w}}", "h": "{{= textSize * 1.25 * aboveLines}}"}
+     }
+    },
+    {
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-number",
+      "name": "Number",
+      "type": "text",
+      "content": "{{number}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{numberFont}}", "size": "{{numberSize}}", "leading": "{{= numberSize * 1.25}}", "align": "{{align}}", "fill": "{{color}}"},
+      "frame": {"x": 0, "y": "{{numberTop}}", "w": "{{w}}", "h": "{{= numberSize * 1.25}}"}
+     }
+    },
+    {
+     "if": "{{below}}",
+     "op": "insert",
+     "into": "{{artboard}} #{{id}}",
+     "layer": {
+      "id": "{{id}}-below",
+      "name": "Below",
+      "type": "text",
+      "content": "{{below}}",
+      "box": {"kind": "area", "firstBaseline": "cap-height"},
+      "style": {"font": "{{font}}", "size": "{{textSize}}", "leading": "{{= textSize * 1.25}}", "align": "{{align}}", "fill": "{{textColor}}"},
+      "frame": {"x": 0, "y": "{{= numberTop + numberFont.cap * numberSize + gap}}", "w": "{{w}}", "h": "{{= textSize * 1.25 * belowLines}}"}
+     }
+    }
+   ]
+  }
+ }
+}

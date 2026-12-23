@@ -9,3 +9,6 @@ reference/report/
 
 # Hosted server settings with secrets
 deploy/gesso.env
+
+# Sample PSDs from scripts/sample-psds.mjs
+out/release-check/

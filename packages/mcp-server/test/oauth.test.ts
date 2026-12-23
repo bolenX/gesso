@@ -94,12 +94,12 @@ describe("hosted sign-in (OAuth)", () => {
     // Read-only tools say so; tools that change things ask first. The app directories require every hint, on every tool.
     const all = (await client.listTools()).tools;
     const tools = all.filter((t) => t.name !== FILE_TOOL);
-    expect(tools).toHaveLength(23);
+    expect(tools).toHaveLength(27);
     for (const tool of all) {
       expect(tool.annotations?.title, tool.name).toBeTruthy();
       for (const hint of ["readOnlyHint", "destructiveHint", "openWorldHint"] as const) expect(typeof tool.annotations?.[hint], `${tool.name} ${hint}`).toBe("boolean");
     }
-    expect(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name).sort()).toEqual(["canvas_get", "canvas_inspect", "canvas_list", "canvas_outline", "canvas_render", "font_list", "skill_read"]);
+    expect(tools.filter((t) => t.annotations?.readOnlyHint).map((t) => t.name).sort()).toEqual(["canvas_get", "canvas_inspect", "canvas_list", "canvas_outline", "canvas_render", "copy_check", "font_list", "skill_read", "template_get", "template_list"]);
 
     // The instructions carry an upload page for this workspace.
     const upload = /(http:\/\/[^\s]+\/u\/[^\s)]+)/.exec(client.getInstructions() ?? "")?.[1];

@@ -71,11 +71,16 @@ type Scope = Record<string, unknown>;
 const isWorkedOut = (value: unknown): value is string => typeof value === "string" && value.includes("{{");
 
 /** What a recipe may need from outside the document: its fonts' files, and an icon's markup from a path or URL. */
-export type RecipeSources = { loader?: AssetLoader; svg?: (source: string) => Promise<string> };
+export type RecipeSources = {
+  loader?: AssetLoader;
+  svg?: (source: string) => Promise<string>;
+  /** Fonts to accept without their files, measured as an ordinary font: a template's own, saved without them. */
+  expectedFonts?: string[];
+};
 
 /** A recipe's ops for a document, with its fonts measured and its icons turned into shapes. */
 export async function buildOps(recipe: Recipe, given: Record<string, unknown>, doc: Doc, sources: RecipeSources = {}): Promise<Op[]> {
-  const ops = instantiate(recipe, given, doc, await capHeights(recipe, doc, sources.loader ?? defaultAssetLoader())) as Array<Record<string, unknown>>;
+  const ops = instantiate(recipe, given, doc, await capHeights(recipe, doc, sources.loader ?? defaultAssetLoader(), sources.expectedFonts)) as Array<Record<string, unknown>>;
   return (await Promise.all(
     ops.map(async (op) => {
       if (op.op !== "svg") return op;
@@ -92,12 +97,12 @@ export async function buildOps(recipe: Recipe, given: Record<string, unknown>, d
 /** A font's capital height by any of its names, or undefined when the document doesn't have it. */
 type CapHeights = (name: string) => number | undefined;
 
-async function capHeights(recipe: Recipe, doc: Doc, loader: AssetLoader): Promise<CapHeights> {
+async function capHeights(recipe: Recipe, doc: Doc, loader: AssetLoader, expected: string[] = []): Promise<CapHeights> {
   if (!Object.values(recipe.params).some((p) => p.type === "font")) return () => undefined;
   const { fonts } = await loadFonts(doc, loader);
   const caps = new Map<string, number>();
   for (const font of fonts) caps.set(font.id, await capHeight(font.bytes));
-  return (name) => caps.get(fontFor(fonts, name)?.font.id ?? "");
+  return (name) => caps.get(fontFor(fonts, name)?.font.id ?? "") ?? (expected.includes(name) ? 0.7 : undefined);
 }
 
 /** Fills in a recipe for a document: parameters checked and resolved, placeholders replaced, forEach expanded. */

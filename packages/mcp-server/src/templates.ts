@@ -315,8 +315,8 @@ function chartParts(measured: Measured): { chart: Set<string>; texts: string[]; 
   for (const { layer, parent } of parts) if (layer.type !== "text" && layer.type !== "adjustment" && !(parent && chart.has(parent)) && named(layer)) chart.add(layer.id);
   const pictures = [...chart].map((id) => measured.placed.get(id)!);
   const groups = pictures.some((p) => p.layer.type === "group");
-  // One picture that isn't a group, such as an arrow or a rule, isn't a chart.
-  if (!pictures.length || (!groups && pictures.length < 2)) return { chart: new Set(), texts: [], frame: undefined };
+  // One picture that isn't a group, such as an arrow or a rule, isn't a chart unless its name says it is.
+  if (!pictures.length || (!groups && pictures.length < 2 && !/\b(chart|graph|infographic|diagram)\b/.test(slug(`${pictures[0]!.layer.id} ${pictures[0]!.layer.name}`)))) return { chart: new Set(), texts: [], frame: undefined };
   const under = (text: Box, icon: Box) => Math.abs(text.x + text.w / 2 - icon.x - icon.w / 2) < Math.max(icon.w, text.w) * 0.5 && text.y > icon.y + icon.h * 0.5 && text.y < icon.y + icon.h * 2.5;
   const icons = pictures.filter((p) => /\bicons?\b/.test(slug(`${p.layer.id} ${p.layer.name}`)));
   const texts = parts.filter((p) => p.layer.type === "text" && !p.parent && (/\blabel\b/.test(slug(`${p.layer.id} ${p.layer.name}`)) || icons.some((icon) => under(measured.fits.get(p.layer.id)?.ink ?? p.box, icon.box)))).map((p) => p.layer.id);
@@ -426,7 +426,11 @@ function colors(doc: Doc, textFills: string[]): Record<string, string> {
     }
   };
   for (const a of doc.artboards) {
-    count(a.background, a.frame.w * a.frame.h * 0.5);
+    const covered = a.layers.some((l) => {
+      const { x, y, w, h } = resolveFrame(l.frame, { x: 0, y: 0, w: a.frame.w, h: a.frame.h });
+      return (l.type === "image" || l.type === "smart") && x <= 1 && y <= 1 && x + w >= a.frame.w - 1 && y + h >= a.frame.h - 1;
+    });
+    if (!covered) count(a.background, a.frame.w * a.frame.h * 0.5);
     walk(a.layers, a.frame.w, a.frame.h);
   }
   const text = mostCommon(textFills.map((f) => f.toUpperCase()));

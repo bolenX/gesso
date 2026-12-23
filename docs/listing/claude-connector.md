@@ -18,8 +18,8 @@ Everything the developer portal at [claude.ai/directory/manage](https://claude.a
 
 These sync from the server. Every tool has a `title` and `readOnlyHint`. Tools that change a document or files also have `destructiveHint: true`, so Claude asks before running them.
 
-- **Read-only (7):** `canvas_list`, `canvas_outline`, `canvas_get`, `canvas_render`, `canvas_inspect`, `font_list`, `skill_read`.
-- **Write (14):** everything else. `canvas_create`, `psd_import`, `gen_prepare` and `canvas_selection` only create new things or set the selection, so they're marked not destructive.
+- **Read-only (10):** `canvas_list`, `canvas_outline`, `canvas_get`, `canvas_render`, `canvas_inspect`, `copy_check`, `font_list`, `skill_read`, `template_list`, `template_get`.
+- **Write (17):** everything else. `canvas_create`, `psd_import`, `template_save`, `template_use`, `gen_prepare` and `canvas_selection` only create new things or set the selection, so they're marked not destructive.
 
 ## 3. Listing
 

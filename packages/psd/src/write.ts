@@ -138,12 +138,15 @@ export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdR
     });
   }
 
+  // A file nothing here uses would be left-over data: a symbol only placed inside another, or one written as pixels.
+  const used = new Set(placedIds(children));
+  const files = linkedFiles.filter((f) => used.has(f.id));
   const psd: Psd = {
     width,
     height,
     imageData: { width, height, data: composite },
     ...(asArtboards ? { artboards: { count: doc.artboards.length } } : {}),
-    ...(linkedFiles.length ? { linkedFiles } : {}),
+    ...(files.length ? { linkedFiles: files } : {}),
     imageResources: { xmpMetadata: xmpPacket(doc.id, doc.revision) },
     children,
   };
@@ -298,27 +301,33 @@ async function embedLayers(doc: Doc, artboard: Artboard, parts: Map<string, Laye
         nonAffineTransform: transform,
         width: w,
         height: h,
-        ...(warped
-          ? {
-              warp: {
-                style: "custom",
-                value: 0,
-                perspective: 0,
-                perspectiveOther: 0,
-                rotate: "horizontal",
-                bounds: { top: { units: "Pixels", value: 0 }, left: { units: "Pixels", value: 0 }, bottom: { units: "Pixels", value: h }, right: { units: "Pixels", value: w } },
-                uOrder: 4,
-                vOrder: 4,
-                customEnvelopeWarp: { meshPoints: toBezierMesh(layer.warp!, w, h) },
-              },
-            }
-          : {}),
-        ...(live ? { filter: { enabled: true, validAtPosition: true, maskEnabled: false, maskLinked: false, maskExtendWithWhite: true, list: live } } : {}),
+        ...(warped ? { warp: customWarp(layer.warp!, w, h) } : {}),
+        ...(live ? { filter: smartFilters(live) } : {}),
       });
     }
   };
   await visit(artboard.layers);
   return out;
+}
+
+const placedIds = (layers: PsdLayer[]): string[] => layers.flatMap((l) => [...(l.placedLayer ? [l.placedLayer.id] : []), ...placedIds(l.children ?? [])]);
+
+const smartFilters = (list: PsdFilter[]): Placed["filter"] => ({ enabled: true, validAtPosition: true, maskEnabled: false, maskLinked: false, maskExtendWithWhite: true, list });
+
+/** A warp grid as Photoshop's custom warp, over content of this size. */
+function customWarp(warp: NonNullable<Layer["warp"]>, w: number, h: number): Placed["warp"] {
+  const px = (value: number) => ({ units: "Pixels" as const, value });
+  return {
+    style: "custom",
+    value: 0,
+    perspective: 0,
+    perspectiveOther: 0,
+    rotate: "horizontal",
+    bounds: { top: px(0), left: px(0), bottom: px(h), right: px(w) },
+    uOrder: 4,
+    vOrder: 4,
+    customEnvelopeWarp: { meshPoints: toBezierMesh(warp, w, h) },
+  };
 }
 
 let srgb: Promise<Buffer> | undefined;
@@ -461,6 +470,20 @@ function toPsdLayer(layer: Layer, ctx: Ctx): PsdLayer {
     case "smart": {
       Object.assign(out, pixelData(part, ctx));
       const [w, h] = ctx.doc.symbols![layer.symbol]!.size;
+      // Photoshop redraws a smart object from its content when it's updated, so what it can't redo has to be pixels.
+      const filters = layer.filters?.map((f) => toPsdFilter(f, psdBlend)) ?? [];
+      const turned = !!(layer.rotation || layer.flip || layer.skew);
+      const reason = !filters.every(Boolean)
+        ? `has filters Photoshop can't keep live (${[...new Set(layer.filters!.filter((_, i) => !filters[i]).map((f) => f.kind))].join(", ")})`
+        : turned && layer.filters?.some((f) => f.kind !== "gaussian-blur")
+          ? "is turned and has filters"
+          : layer.warp && (layer.quad || turned || filters.length)
+            ? "is warped and also turned, distorted or filtered"
+            : undefined;
+      if (reason) {
+        ctx.warnings.push(`smart "${layer.id}" ${reason}, so it's written as pixels`);
+        return out;
+      }
       const transform = part.quad!.flatMap(([x, y]) => [x + ctx.ox, y + ctx.oy]);
       const { id, density } = ctx.symbolFiles.get(layer.symbol)!;
       out.placedLayer = {
@@ -472,6 +495,8 @@ function toPsdLayer(layer: Layer, ctx: Ctx): PsdLayer {
         width: w,
         height: h,
         ...(density ? { resolution: { value: density, units: "Density" as const } } : {}),
+        ...(layer.warp ? { warp: customWarp(layer.warp, w, h) } : {}),
+        ...(filters.length ? { filter: smartFilters(filters as PsdFilter[]) } : {}),
       };
       return out;
     }

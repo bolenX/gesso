@@ -11,6 +11,10 @@ import sharp from "sharp";
 import { beforeAll, describe, expect, it } from "vitest";
 import { createServer } from "../src/index.js";
 
+// Answers and designs the tests take apart freely.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Loose = any;
+
 const SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 const OTHER = "/usr/share/fonts/truetype/crosextra/Carlito-Regular.ttf";
 const missing = !existsSync(SANS) || !existsSync(OTHER);
@@ -20,7 +24,7 @@ let baseDir: string;
 const call = async (name: string, args: Record<string, unknown>) => {
   const r = (await client.callTool({ name, arguments: args })) as CallToolResult;
   const text = (r.content as Array<{ text?: string }>)[0]?.text ?? "";
-  return { failed: Boolean(r.isError), text, content: r.content, json: () => JSON.parse(text) as any };
+  return { failed: Boolean(r.isError), text, content: r.content, json: () => JSON.parse(text) as Loose };
 };
 const ok = async (name: string, args: Record<string, unknown>) => {
   const r = await call(name, args);
@@ -40,6 +44,7 @@ const icon = '<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>';
 const design = {
   id: "source",
   assets: { sans: { uri: SANS, kind: "font", family: "DejaVu Sans" }, other: { uri: OTHER, kind: "font", family: "Carlito" }, spare: { uri: "photo.jpg", kind: "image" }, cover: { uri: "photo.jpg", kind: "image", width: 900, height: 600 } },
+  symbols: { placed: { id: "placed", name: "placed", size: [900, 600], layers: [{ id: "p", name: "p", type: "image", asset: "cover", frame: { x: 0, y: 0, w: 900, h: 600 } }] } },
   artboards: [
     {
       id: "a-cover", name: "Cover", frame: { x: 0, y: 0, w: 540, h: 675 }, background: "#222222",
@@ -53,7 +58,7 @@ const design = {
       id: "b-story", name: "Story", frame: { x: 600, y: 0, w: 540, h: 675 }, background: "#334455",
       layers: [
         rect("panel", 0, 300, 540, 375, "#334455"),
-        { id: "picture", name: "picture", type: "image", asset: "cover", frame: { x: 45, y: 330, w: 300, h: 300 } },
+        { id: "picture", name: "picture", type: "smart", symbol: "placed", quad: [[45, 330], [345, 330], [345, 630], [45, 630]], frame: { x: 45, y: 330, w: 300, h: 300 } },
         text("headline", "One thing", 45, 60, 450, 60, 38),
         { ...text("body", "Some words about it, in bold and plain.", 45, 130, 450, 60, 20), runs: [{ text: "Some words", weight: 700, fill: "#99AABB" }, { text: " about it, in bold and plain." }] },
         text("source", "Source: a report", 45, 645, 450, 20, 12),
@@ -85,7 +90,7 @@ beforeAll(async () => {
 });
 
 describe.skipIf(missing)("templates", () => {
-  let profile: any;
+  let profile: Loose;
 
   it("suggests the slots, and saves nothing yet", async () => {
     const r = (await ok("template_save", { doc: "source", name: "deck" })).json();
@@ -101,12 +106,12 @@ describe.skipIf(missing)("templates", () => {
     // Source text sits in the same place on two cards.
     expect(profile.cards.story.slots).toMatchObject({ body: { role: "body", size: 20 }, source: { capTop: 645, locked: true }, photo: { layer: "picture", frame: { x: 45, y: 330, w: 300, h: 300 } } });
     expect(profile.cards.icons.slots.chart.layer).toEqual(["icon-1", "icon-2", "icon-3", "divider-1", "label-1", "label-2", "label-3"]);
-    expect(profile).toMatchObject({ fonts: { display: "DejaVu Sans", script: "Carlito" }, colors: { primary: "#334455", text: "#FFFFFF" }, rules: { bodyMax: 20, iconLabel: 15, artboardGap: 60 } });
+    expect(profile).toMatchObject({ fonts: { display: "DejaVu Sans", script: "Carlito" }, colors: { primary: "#334455", accent: "#99AABB", text: "#FFFFFF" }, rules: { bodyMax: 20, iconLabel: 15, artboardGap: 60 } });
   });
 
   it("sees that a script word follows the headline", async () => {
     // As a PSD brings it in: placed by its frame, on the headline's last baseline.
-    const plain = structuredClone(design) as any;
+    const plain = structuredClone(design) as Loose;
     const settled = await fits((await saved("source")) as Doc, "a-cover");
     const word = plain.artboards[0].layers[2];
     word.frame = { ...word.frame, x: settled.get("script-word")!.box!.x, y: settled.get("script-word")!.box!.y };
@@ -204,6 +209,23 @@ describe.skipIf(missing)("templates", () => {
     expect(layer(d, "card-4", "chart").name).toBe("Ring 67%");
   });
 
+  it("picks chart colours that show on the card, and a quiet track", async () => {
+    // The third card's background is its accent colour, so its charts can't use that.
+    const own = structuredClone(design) as Loose;
+    own.id = "clash-source";
+    own.artboards = [own.artboards[2]];
+    own.artboards[0].background = "#99AABB";
+    await ok("canvas_create", { doc: own });
+    const { profile: p } = (await ok("template_save", { doc: "clash-source" })).json();
+    await ok("template_save", { doc: "clash-source", profile: { ...p, colors: { accent: "#99AABB", primary: "#334455", text: "#FFFFFF" } } });
+    await ok("template_use", { template: "clash-source", doc: "shows", cards: [icons({ chart: { recipe: "ring", params: { percent: 50 } } })] });
+    const d = await saved("shows");
+    expect(layer(d, "card-1", "chart-arc")).toMatchObject({ fill: "#334455" });
+    expect(layer(d, "card-1", "chart-track")).toMatchObject({ fill: "#FFFFFF40" });
+    // On the other cards the accent shows, so it's used.
+    expect(layer(await saved("new"), "card-4", "chart-arc")).toMatchObject({ fill: profile.colors.accent });
+  });
+
   it("won't move a locked slot, in the content or afterwards", async () => {
     const r = await call("template_use", { template: "deck", doc: "moved", cards: [cover({ headline: { text: "HI", x: 10 } })] });
     expect(r.failed).toBe(true);
@@ -245,7 +267,7 @@ describe.skipIf(missing)("templates", () => {
 
   it("finds a locked slot that's off its place", async () => {
     const d = await saved("new");
-    const moved = structuredClone(d) as any;
+    const moved = structuredClone(d) as Loose;
     moved.id = "off";
     layer(moved, "card-3", "headline").frame = { x: 49, y: 62, w: 450, h: 60 };
     (layer(moved, "card-1", "script-word") as TextLayer).after!.gap = 30;
@@ -253,6 +275,53 @@ describe.skipIf(missing)("templates", () => {
     const issues = async (artboard: string) => JSON.parse((await ok("canvas_inspect", { doc: "off", artboard, preflight: true })).text).preflight;
     expect(await issues("card-3")).toEqual([{ layer: "headline", severity: "error", issue: expect.stringMatching(/x 49 and capTop 62.*locks "headline" at x 45 and capTop 60/) }]);
     expect((await issues("card-1"))[0]).toMatchObject({ layer: "script-word", issue: expect.stringMatching(/30 px after "headline"/) });
+  });
+
+  it("keeps the names of fonts it was saved without, and says they're missing", async () => {
+    const bare = structuredClone(design) as Loose;
+    bare.id = "bare";
+    for (const a of bare.artboards) for (const l of a.layers) if (l.style?.font === "DejaVu Sans") l.style.font = "Private Sans";
+    await ok("canvas_create", { doc: bare });
+    const { profile: own, missingFonts } = (await ok("template_save", { doc: "bare" })).json();
+    expect(missingFonts.join()).toMatch(/Private Sans/);
+    expect((await call("template_save", { doc: "bare", profile: own })).text).toMatch(/Not saved: the design is missing fonts.*font_list.*allowMissingFonts/s);
+    await ok("template_save", { doc: "bare", profile: own, allowMissingFonts: true });
+    const r = (await ok("template_use", { template: "bare", doc: "bare-new", cards: [icons()] })).json();
+    expect(r.missingFonts.join()).toMatch(/Private Sans/);
+    expect((layer(await saved("bare-new"), "card-1", "chart-label-1") as TextLayer).style.font).toBe("Private Sans");
+  });
+
+  it("keeps what it's told to, reuses a card, and gives a masked photo its mask", async () => {
+    const own = structuredClone(design) as Loose;
+    own.id = "masked";
+    const picture = own.artboards[1].layers[1];
+    own.artboards[1].layers[1] = { ...picture, type: "image", asset: "cover", quad: undefined, symbol: undefined, mask: { kind: "raster", asset: "spare" } };
+    await ok("canvas_create", { doc: own });
+    const { profile: p } = (await ok("template_save", { doc: "masked" })).json();
+    delete p.cards.story.slots["body-2"];
+    await ok("template_save", { doc: "masked", profile: p });
+    await ok("template_use", { template: "masked", doc: "kept", cards: [story({ body: { keep: true } }), { ...story({ photo: { keep: true } }), name: "Again" }] });
+    const d = await saved("kept");
+    expect(layer(d, "card-1", "body")).toMatchObject({ content: "Some words about it, in bold and plain.", runs: [{ text: "Some words" }, {}], meta: { slot: "body" } });
+    const group = layer(d, "card-1", "photo-masked") as Extract<Layer, { type: "group" }>;
+    expect(group).toMatchObject({ type: "group", mask: { kind: "raster", asset: "spare" }, frame: { x: 45, y: 330, w: 300, h: 300 } });
+    expect(group.children.map((l) => [l.id, l.type])).toEqual([["photo-frame", "shape"], ["picture", "smart"]]);
+    expect(layer(d, "card-2", "picture")).toMatchObject({ type: "image", asset: "cover" });
+    // The approved copy may go by the card's name or the artboard's.
+    const words = ["Next", "Plain words now.", "Source: another", "Page"];
+    expect((await ok("copy_check", { doc: "kept", copy: { story: ["Next", "Some words about it, in bold and plain.", "Source: another", "Page"], Again: words } })).json().ok).toBe(true);
+  });
+
+  it("takes a layer named chart as the chart, on its own too, but not an arrow", async () => {
+    const own = structuredClone(design) as Loose;
+    own.id = "one-chart";
+    const dot = (id: string, x: number) => ({ id, name: id, type: "shape", shape: { kind: "ellipse" }, fill: "#FFFFFF", frame: { x, y: 200, w: 120, h: 120 } });
+    own.artboards = [{ ...own.artboards[0], id: "x", name: "X one", layers: [dot("chart", 45)] }, { ...own.artboards[0], id: "y", name: "Y two", frame: { ...own.artboards[0].frame, x: 900 }, layers: [dot("arrow", 45)] }];
+    await ok("canvas_create", { doc: own });
+    const { profile: p } = (await ok("template_save", { doc: "one-chart" })).json();
+    const [first, second] = Object.values(p.cards) as Array<{ slots: Record<string, unknown> }>;
+    expect(first!.slots).toEqual({ chart: { layer: "chart", kind: "chart", frame: { x: 45, y: 200, w: 120, h: 120 } } });
+    expect(second!.slots).toEqual({});
   });
 
   it("judges text by its letters, not by the room in its box", async () => {
@@ -266,7 +335,7 @@ describe.skipIf(missing)("templates", () => {
 
   it("still makes and opens documents after the template changes", async () => {
     await ok("template_save", { doc: "source", name: "deck", replace: true, profile: { ...profile, cards: { story: profile.cards.story } } });
-    expect((await ok("template_list", {})).json().templates).toMatchObject([{ name: "deck", cards: ["story"] }]);
+    expect((await ok("template_list", {})).json().templates).toContainEqual(expect.objectContaining({ name: "deck", cards: ["story"] }));
     expect((await ok("canvas_render", { doc: "new", scale: 0.2 })).failed).toBe(false);
   });
 

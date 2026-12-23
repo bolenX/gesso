@@ -5,5 +5,5 @@ export default tseslint.config(
   { ignores: ["**/dist/**", "**/node_modules/**", "**/vendor/**"] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
-  { files: ["**/*.mjs"], languageOptions: { globals: { process: "readonly" } } },
+  { files: ["**/*.mjs"], languageOptions: { globals: { process: "readonly", console: "readonly", Buffer: "readonly" } } },
 );

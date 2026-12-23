@@ -74,7 +74,7 @@ function artboardFor(doc: Doc, key: string): Artboard {
     if (found.length > 1) throw new Error(`"${key}" names ${found.length} artboards; use their ids: ${found.map((a) => a.id).join(", ")}`);
     return found[0];
   };
-  const artboard = by((a) => a.id) ?? by((a) => a.name);
+  const artboard = by((a) => a.id) ?? by((a) => a.name) ?? by((a) => a.card);
   if (!artboard) throw new Error(`There's no card "${key}" in "${doc.id}". Its artboards are ${doc.artboards.map((a) => (a.name && a.name !== a.id ? `${a.id} (${a.name})` : a.id)).join(", ")}`);
   return artboard;
 }
@@ -101,7 +101,7 @@ function plain(parts: Array<{ text: string; caps: boolean }>): Plain {
   for (const part of parts) {
     for (const char of part.text.normalize("NFC")) {
       if (/[\u00ad\u200b-\u200d\u2060\ufeff]/.test(char)) continue;
-      if (/[\s\u0003]/.test(char)) {
+      if (char === "\u0003" || /\s/.test(char)) {
         gap = out.text !== "";
         continue;
       }

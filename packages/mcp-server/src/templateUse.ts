@@ -1,5 +1,5 @@
 import { applyOps, Doc, docIssues, layerIds, semanticErrors, TextRun, type Artboard, type GroupLayer, type Layer, type Op, type ShapeLayer, type SmartLayer, type TemplateCard, type TemplateProfile, type TemplateSlot, type TextLayer } from "@gesso/core";
-import type { AssetLoader, Box } from "@gesso/render";
+import { renderArtboard, type AssetLoader, type Box } from "@gesso/render";
 import { z } from "zod";
 import { importAsset } from "./import.js";
 import { buildOps, type Recipe, type RecipeSources } from "./recipes.js";
@@ -32,7 +32,7 @@ export const CONTENT_HELP =
   'The new design\'s cards, in order; a card can be used again or left out. Every slot of each card needs a value. ' +
   'Text: "the words" (\\n for a line break), or { "text", "runs" for mixed styling, "size" }, and "x", "capTop" or "gap" where the slot isn\'t locked. ' +
   'Photo: a path or URL, or { "source", "focus": [0..1, 0..1] the point the crop keeps, "gradient": true or { "color", "from": "top"|"bottom"|"left"|"right", "strength": 0..1, "size": 0..1 } for a live shade under the text, "subjects": [{ "name", "x", "y", "w", "h" }] faces and products as fractions of the photo, which text must stay clear of }. ' +
-  'Chart: { "recipe": "ring", "params": { … } } from the infographics skill (or another with "skill"); its place, colours and fonts come from the template. ' +
+  'Chart: { "recipe": "ring", "params": { … } } from the infographics skill (or another with "skill"); its place, colours and fonts come from the template; for more room give x, y, w and h too, unless the slot is locked. ' +
   "null leaves a slot out; { \"keep\": true } keeps what the template has there.";
 
 export type UseOptions = {
@@ -170,8 +170,8 @@ function removeLayer(layers: Layer[], id: string): number | undefined {
 function setText(work: Card, name: string, slot: TemplateSlot, value: z.infer<typeof TextValue>): void {
   const layer = find(work.artboard.layers, slotLayers(name, slot)[0]!) as TextLayer;
   // One look for the new words: the one the template's text starts with.
-  const { text: _, features, caps, ...look } = layer.runs?.[0] ?? { text: "" };
-  layer.style = { ...layer.style, ...Object.fromEntries(Object.entries(look).filter(([, v]) => v !== undefined)), ...(features ? { features: { ...layer.style.features, ...features } } : {}), ...(caps && caps !== "none" ? { caps } : {}) };
+  const { features, caps, ...look } = layer.runs?.[0] ?? { text: "" };
+  layer.style = { ...layer.style, ...Object.fromEntries(Object.entries(look).filter(([key, v]) => key !== "text" && v !== undefined)), ...(features ? { features: { ...layer.style.features, ...features } } : {}), ...(caps && caps !== "none" ? { caps } : {}) };
   if (caps === "none") delete layer.style.caps;
   delete layer.runs;
   layer.content = value.text;
@@ -226,7 +226,9 @@ async function setPhoto(work: Card, name: string, slot: TemplateSlot, value: z.i
   const id = slotLayers(name, slot)[0]!;
   const old = find(artboard.layers, id) as Layer;
   const key = free(`${options.id}-${artboard.id}-${name}`, doc.assets);
-  const asset = await importAsset({ id: key, source: value.source, kind: "image" }, options.baseDir, options.confined, options.uploadUrl);
+  const asset = await importAsset({ id: key, source: value.source, kind: "image" }, options.baseDir, options.confined, options.uploadUrl).catch((err: Error) => {
+    throw new Error(`${artboard.id}: the photo for "${name}" can't be used. ${err.message.replace(/\.$/, "")}. Next: give the path or URL of an image and call template_use again.`);
+  });
   const [W, H] = [asset.width!, asset.height!];
   doc.assets[key] = asset;
   const symbol = free(`${artboard.id}-${name}`, doc.symbols ?? {});
@@ -248,7 +250,7 @@ async function setPhoto(work: Card, name: string, slot: TemplateSlot, value: z.i
   const spills = (box.x < frame.x - 0.01 && frame.x > 0) || (box.y < frame.y - 0.01 && frame.y > 0) || (box.x + box.w > frame.x + frame.w + 0.01 && frame.x + frame.w < board.w) || (box.y + box.h > frame.y + frame.h + 0.01 && frame.y + frame.h < board.h);
   const framed = spills && !old.clip;
   const { effects, mask, opacity, blend, filters, visible, meta } = old;
-  if (old.rotation || old.skew || (old as SmartLayer).quad || (old as SmartLayer).warp) work.warnings.push(`${artboard.id}: the template's "${name}" photo is turned or bent; the new one is straight`);
+  if (old.rotation || old.skew || bent(old as SmartLayer)) work.warnings.push(`${artboard.id}: the template's "${name}" photo is turned or bent; the new one is straight`);
   const photo = { id, name: old.name, type: "smart", symbol, frame: local(box), ...(opacity !== undefined ? { opacity } : {}), ...(blend ? { blend } : {}), ...(filters ? { filters } : {}), ...(visible !== undefined ? { visible } : {}), ...(effects && !framed ? { effects } : {}), ...(old.clip || framed ? { clip: true } : {}), ...(meta ? { meta: { ...meta, subjects: undefined } } : {}) } as SmartLayer;
   tag(photo, name, slot);
   if (value.subjects?.length) photo.meta!.subjects = value.subjects;
@@ -265,6 +267,9 @@ async function setPhoto(work: Card, name: string, slot: TemplateSlot, value: z.i
   const list = parent ? (find(artboard.layers, parent) as GroupLayer).children : artboard.layers;
   if (siblings.length) list.splice(list.findIndex((l) => l.id === id), 1, ...masked);
 }
+
+/** Photoshop gives every smart object its corners; only corners that aren't a plain box bend it. */
+const bent = ({ quad, warp }: SmartLayer) => !!warp || (!!quad && [[0, 1, 1], [1, 2, 0], [2, 3, 1], [3, 0, 0]].some(([a, b, axis]) => Math.abs(quad[a!]![axis!]! - quad[b!]![axis!]!) > 1));
 
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 const shift = (b: Box, x: number, y: number): Box => ({ ...b, x: r3(b.x - x), y: r3(b.y - y) });
@@ -290,6 +295,32 @@ function freeId(id: string, taken: Set<string>): string {
   return name;
 }
 
+/** The average colour of the card where a chart goes. */
+async function colorBehind(doc: Doc, artboard: string, frame: Box, loader: AssetLoader): Promise<number[]> {
+  const scale = 0.25;
+  const { width, height, pixels } = await renderArtboard(doc, artboard, { loader, scale });
+  const sum = [0, 0, 0];
+  let n = 0;
+  for (let y = Math.max(0, Math.floor(frame.y * scale)); y < Math.min(height, (frame.y + frame.h) * scale); y++) {
+    for (let x = Math.max(0, Math.floor(frame.x * scale)); x < Math.min(width, (frame.x + frame.w) * scale); x++) {
+      for (let c = 0; c < 3; c++) sum[c]! += pixels[(y * width + x) * 4 + c]!;
+      n++;
+    }
+  }
+  return n ? sum.map((v) => v / n) : [255, 255, 255];
+}
+
+/** The first colour that stands out from the one behind by the contrast asked, or else the one that does most. */
+function shows(colors: Array<string | undefined>, behind: number[], contrast: number): string {
+  const light = (rgb: number[]) => rgb.map((v) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4)).reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i]!, 0);
+  const against = (color: string) => {
+    const [a, b] = [light([1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16))), light(behind)];
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  };
+  const known = colors.filter((c): c is string => c !== undefined);
+  return known.find((c) => against(c) >= contrast) ?? known.sort((a, b) => against(b) - against(a))[0]!;
+}
+
 async function setChart(work: Card, name: string, slot: TemplateSlot, value: z.infer<typeof ChartValue>, options: UseOptions): Promise<void> {
   const { artboard, doc, before, card } = work;
   const { profile } = doc.template!;
@@ -304,12 +335,17 @@ async function setChart(work: Card, name: string, slot: TemplateSlot, value: z.i
     return undefined;
   };
   const beside = Object.entries(card.slots).filter(([, s]) => s.role === "body").flatMap(([n, s]) => slotLayers(n, s).map((id) => before.placed.get(id)!.layer));
+  const behind = await colorBehind({ ...doc, artboards: [artboard] }, artboard.id, slot.frame!, options.loader);
+  const { text: textColor, accent, primary, ...others } = profile.colors;
+  // The words this chart replaces already had their colour here; otherwise one that can be read.
+  const words = fill(old) ?? shows([fill(beside), textColor, "#FFFFFF", "#000000"], behind, 3);
   const defaults: Record<string, unknown> = {
     artboard: artboard.id,
     id: freeId(name, new Set(layerIds(artboard.layers))),
     ...slot.frame,
-    color: profile.colors.accent ?? profile.colors.primary,
-    textColor: fill(old) ?? fill(beside) ?? profile.colors.text,
+    color: shows([accent, primary, ...Object.values(others), words], behind, 2),
+    trackColor: `${words.slice(0, 7)}40`,
+    textColor: words,
     font: profile.fonts.body,
     numberFont: profile.fonts.display,
     ...(value.recipe === "icon-row" ? { labelSize: profile.rules?.iconLabel } : {}),
@@ -319,7 +355,7 @@ async function setChart(work: Card, name: string, slot: TemplateSlot, value: z.i
   let drawn: Layer[];
   try {
     const scratch: Doc = { ...doc, artboards: [artboard] };
-    const ops: Op[] = await buildOps(recipe, params, scratch, options.sources);
+    const ops: Op[] = await buildOps(recipe, params, scratch, { ...options.sources, expectedFonts: Object.values(profile.fonts) });
     drawn = applyOps(scratch, ops).doc.artboards[0]!.layers.filter((l) => !known.has(l.id));
   } catch (err) {
     throw new Error(`${artboard.id}: "${name}" couldn't be drawn. ${(err as Error).message}. Next: fix its params (skill_read "${value.skill ?? "infographics"}" lists them) and call template_use again.`);

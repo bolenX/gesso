@@ -21,6 +21,7 @@ Gesso builds images as named layers (text, shapes, photos, adjustment layers, ma
 - **Photos, fonts and PSDs:** Gesso's instructions say how this server takes files. On the hosted server there's an upload page link; on the user's own computer, files go in their Gesso folder. Then call `asset_import` with the path.
 - **From the web:** `asset_import` also takes an image URL.
 - **A PSD to edit:** `psd_import` opens it as an editable document.
+- **A PSD to make more designs from:** save it once with `template_save`, then use `template_use` for each new one (read the `brand-template` skill).
 
 Ask for a file before editing; don't invent one.
 
