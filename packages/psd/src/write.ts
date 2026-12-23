@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { adjustmentAssets, displayRuns, gradientAngle, xmpPacket, type AdjustmentLayer, type Artboard, type BlendMode, paintColor, type Doc, type Effect, type Layer, type Paint, type Shape, type TextLayer, type TextRun } from "@gesso/core";
-import { compose, defaultAssetLoader, fontFor, loadFonts, postscriptName, renderArtboard, renderLayerParts, transformPoint, type Affine, type AssetLoader, type Box, type Backdrop, type LayerPart, type LoadedFont, type Rendered } from "@gesso/render";
+import { adjustmentAssets, displayRuns, FONT_FEATURES, gradientAngle, isPrimitive, strokeCap, xmpPacket, type AdjustmentLayer, type Artboard, type BlendMode, paintColor, type Doc, type Effect, type Layer, type Paint, type Shape, type TextLayer, type TextRun } from "@gesso/core";
+import { compose, defaultAssetLoader, fontFor, loadFonts, postscriptName, renderArtboard, renderLayerParts, settleDoc, transformPoint, type Affine, type AssetLoader, type Box, type Backdrop, type LayerPart, type LoadedFont, type Rendered } from "@gesso/render";
 import {
   writePsdUint8Array,
   type AdjustmentLayer as PsdAdjustment,
@@ -42,6 +42,7 @@ export type PsdResult = {
 };
 
 export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdResult> {
+  doc = await settleDoc(doc, options);
   const bounds = unionBounds(doc.artboards);
   const width = Math.round(bounds.right - bounds.left);
   const height = Math.round(bounds.bottom - bounds.top);
@@ -527,8 +528,11 @@ function psdText(layer: TextLayer, part: LayerPart, ctx: Ctx): NonNullable<PsdLa
   const height = Math.max(part.box.h - top, (part.textBottom ?? part.box.y) - part.box.y - top);
   const anchor = align === "center" ? part.box.w / 2 : align === "end" ? part.box.w : 0;
   const { leading, runs } = psdLeading(layer, part, size / style.size);
+  const paragraphs = psdSpacing(layer, size / style.size);
+  byHand(layer, ctx);
   return {
-    text: layer.content.replace(/\n/g, "\r"),
+    // A soft line break is Photoshop's Shift+Return.
+    text: layer.content.replace(/\n/g, "\r").replaceAll("\u2028", "\u0003"),
     transform: area ? textTransform(part, 0, top, ctx) : textTransform(part, anchor, baseline, ctx),
     shapeType: area ? "box" : "point",
     ...(area ? { boxBounds: [0, 0, part.box.w, height] } : {}),
@@ -539,8 +543,10 @@ function psdText(layer: TextLayer, part: LayerPart, ctx: Ctx): NonNullable<PsdLa
       tracking: style.tracking ?? 0,
       ...(leading ? { leading, autoLeading: false } : { autoLeading: true }),
       ...(style.caps ? { fontCaps: FONT_CAPS[style.caps] } : {}),
+      ...psdFeatures(style.features),
     },
     paragraphStyle: { justification: justification[align] },
+    ...(paragraphs ? { paragraphStyleRuns: paragraphs } : {}),
     ...(runs ? { styleRuns: textRuns(layer, runs, size, ctx) } : {}),
   };
 }
@@ -553,7 +559,7 @@ function psdLeading(layer: TextLayer, part: LayerPart, k: number): { leading?: n
   const { style, runs } = layer;
   if ((layer.box?.firstBaseline ?? "half-leading") !== "half-leading") return { leading: style.leading && style.leading * k, runs };
   const lines = part.lines ?? [];
-  const steps = lines.slice(1).map((l, i) => l.baseline - lines[i]!.baseline);
+  const steps = lines.slice(1).map((l, i) => l.baseline - lines[i]!.baseline - (l.gap ?? 0));
   if (!steps.length) return { leading: style.leading, runs: runs?.map((run) => ({ ...run, leading: undefined })) };
   const even = steps.every((s) => Math.abs(s - steps[0]!) < 0.05);
   // Capitals can be longer than the letters they stand for (ß), which shifts where lines start.
@@ -691,13 +697,17 @@ function psdAdjustment(adjustment: AdjustmentLayer["adjustment"], ctx: Ctx): Psd
 
 const KAPPA = 0.5522847498;
 
-/** Bezier knots for live shape layers: [in-handle, anchor, out-handle], clockwise. */
+/**
+ * Bezier knots for a plain rectangle or ellipse: [in-handle, anchor, out-handle], clockwise. Every other shape
+ * is live too, but from the outline the renderer worked out (LayerPart.paths), so it has none here.
+ */
 export function shapeKnots(shape: Shape, b: Box): BezierKnot[] | undefined {
   const knot = (ix: number, iy: number, x: number, y: number, ox: number, oy: number): BezierKnot => ({
     linked: true,
     points: [ix, iy, x, y, ox, oy],
   });
   const { x, y, w, h } = b;
+  if (!isPrimitive(shape)) return undefined;
   if (shape.kind === "ellipse") {
     const [cx, cy, kx, ky] = [x + w / 2, y + h / 2, (w / 2) * KAPPA, (h / 2) * KAPPA];
     return [
@@ -707,22 +717,19 @@ export function shapeKnots(shape: Shape, b: Box): BezierKnot[] | undefined {
       knot(x, cy + ky, x, cy, x, cy - ky),
     ];
   }
-  if (shape.kind === "rect") {
-    const r = Math.min(shape.radius ?? 0, w / 2, h / 2);
-    if (r === 0) return [knot(x, y, x, y, x, y), knot(x + w, y, x + w, y, x + w, y), knot(x + w, y + h, x + w, y + h, x + w, y + h), knot(x, y + h, x, y + h, x, y + h)];
-    const k = r * KAPPA;
-    return [
-      knot(x + r - k, y, x + r, y, x + r, y),
-      knot(x + w - r, y, x + w - r, y, x + w - r + k, y),
-      knot(x + w, y + r - k, x + w, y + r, x + w, y + r),
-      knot(x + w, y + h - r, x + w, y + h - r, x + w, y + h - r + k),
-      knot(x + w - r + k, y + h, x + w - r, y + h, x + w - r, y + h),
-      knot(x + r, y + h, x + r, y + h, x + r - k, y + h),
-      knot(x, y + h - r + k, x, y + h - r, x, y + h - r),
-      knot(x, y + r, x, y + r, x, y + r - k),
-    ];
-  }
-  return undefined; // SVG paths are written as pixels for now
+  const r = Math.min(shape.radius ?? 0, w / 2, h / 2);
+  if (r === 0) return [knot(x, y, x, y, x, y), knot(x + w, y, x + w, y, x + w, y), knot(x + w, y + h, x + w, y + h, x + w, y + h), knot(x, y + h, x, y + h, x, y + h)];
+  const k = r * KAPPA;
+  return [
+    knot(x + r - k, y, x + r, y, x + r, y),
+    knot(x + w - r, y, x + w - r, y, x + w - r + k, y),
+    knot(x + w, y + r - k, x + w, y + r, x + w, y + r),
+    knot(x + w, y + h - r, x + w, y + h - r, x + w, y + h - r + k),
+    knot(x + w - r + k, y + h, x + w - r, y + h, x + w - r, y + h),
+    knot(x + r, y + h, x + r, y + h, x + r - k, y + h),
+    knot(x, y + h - r + k, x, y + h - r, x, y + h - r),
+    knot(x, y + r, x, y + r, x, y + r - k),
+  ];
 }
 
 /**
@@ -739,8 +746,11 @@ function vectorShape(layer: Extract<Layer, { type: "shape" }>, part: LayerPart, 
     : [{ open: false, knots: shapeKnots(layer.shape, part.box) ?? [] }];
   const paths = outlines
     .filter((p) => p.knots.length > 1)
-    .map((p) => ({ open: p.open, fillRule: "non-zero" as const, knots: p.knots.map((k) => ({ ...k, points: placePoints(k.points, part.matrix, ctx) })) }));
+    // Photoshop starts a shape with "combine"; a subpath without an operation is part of the one before it, such
+    // as its hole. A grid's cells are shapes of their own, so each can be picked out.
+    .map((p, i) => ({ open: p.open, ...(i === 0 || layer.shape.kind === "grid" ? { operation: "combine" as const } : {}), fillRule: "non-zero" as const, knots: p.knots.map((k) => ({ ...k, points: placePoints(k.points, part.matrix, ctx) })) }));
   if (!paths.length) return {};
+  const cap = strokeCap(layer);
   return {
     vectorFill: fill ?? stroke!,
     vectorMask: { paths },
@@ -751,8 +761,10 @@ function vectorShape(layer: Extract<Layer, { type: "shape" }>, part: LayerPart, 
             fillEnabled: fill !== undefined,
             lineWidth: { units: "Pixels" as const, value: layer.stroke.width },
             lineAlignment: "center" as const,
-            ...(layer.stroke.cap ? { lineCapType: layer.stroke.cap } : {}),
+            ...(cap ? { lineCapType: cap } : {}),
             ...(layer.stroke.join ? { lineJoinType: layer.stroke.join } : {}),
+            // Photoshop counts dashes in stroke widths.
+            ...(layer.stroke.dash && layer.stroke.width ? { lineDashSet: layer.stroke.dash.map((v) => ({ units: "None" as const, value: v / layer.stroke!.width })) } : {}),
             content: stroke!,
           },
         }
@@ -782,8 +794,32 @@ function textRuns(layer: TextLayer, runs: TextRun[], size: number, ctx: Ctx): No
       ...(run.tracking !== undefined ? { tracking: run.tracking } : {}),
       ...(run.leading !== undefined ? { leading: run.leading * k, autoLeading: false } : {}),
       ...(run.caps ? { fontCaps: FONT_CAPS[run.caps] } : {}),
+      ...psdFeatures(run.features),
     },
   }));
+}
+
+/** The features Photoshop keeps with the letters themselves; metrics kerning and ligatures are on unless switched off. */
+function psdFeatures({ kern, liga }: Record<string, boolean> = {}): { autoKerning?: boolean; kerning?: number; ligatures?: boolean } {
+  return { ...(kern !== undefined ? { autoKerning: kern, kerning: 0 } : {}), ...(liga !== undefined ? { ligatures: liga } : {}) };
+}
+
+/** Warns of the features the PSD can't carry, by their names in Photoshop. */
+function byHand(layer: TextLayer, ctx: Ctx): void {
+  const names: Record<string, string> = { calt: "Contextual Alternates", lnum: "Lining figures", tnum: "Tabular figures", frac: "Fractions" };
+  const all = { ...layer.style.features };
+  for (const run of layer.runs ?? []) for (const [tag, on] of Object.entries(run.features ?? {})) all[tag] ||= on;
+  const on = FONT_FEATURES.filter((tag) => all[tag] && tag !== "kern" && tag !== "liga").map((tag) => names[tag] ?? `Stylistic Set ${Number(tag.slice(2))}`);
+  if (on.length) ctx.warnings.push(`text "${layer.id}": turn on ${on.join(", ")} in Photoshop (Character panel menu › OpenType); a PSD can't carry ${on.length > 1 ? "them" : "it"}, so the letters change if the text is edited`);
+}
+
+/** Paragraph spacing as Photoshop paragraph runs. The first starts at the top and the last ends the text, so neither gets any there. */
+function psdSpacing(layer: TextLayer, k: number): NonNullable<PsdLayer["text"]>["paragraphStyleRuns"] {
+  const { spaceBefore = 0, spaceAfter = 0 } = layer.style;
+  if (!spaceBefore && !spaceAfter) return undefined;
+  const paragraphs = layer.content.split("\n");
+  const last = paragraphs.length - 1;
+  return paragraphs.map((p, i) => ({ length: p.length + (i < last ? 1 : 0), style: { spaceBefore: i ? spaceBefore * k : 0, spaceAfter: i < last ? spaceAfter * k : 0 } }));
 }
 
 /** Gesso effects as Photoshop layer styles, with the same defaults the renderer uses. Spread (choke) is a percentage Photoshop stores as a plain number. */

@@ -1,6 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { AUTO_LEADING } from "@gesso/core";
+import { combinePaths } from "@gesso/render";
 import type { Artboard, Asset, BlendMode, Doc, Effect, Filter, Layer, Paint, SmartObject } from "@gesso/core";
 import { readPsd, type BezierPath, type Color as PsdColor, type Layer as PsdLayer, type LinkedFile, type VectorContent } from "ag-psd";
 import sharp from "sharp";
@@ -180,7 +181,7 @@ async function convertLayer(layer: PsdLayer, origin: Box, ctx: Ctx): Promise<Lay
   }
 
   if (layer.vectorFill || layer.vectorStroke) {
-    const shape = convertShape(layer, base, origin, ctx);
+    const shape = await convertShape(layer, base, origin, ctx);
     if (shape) return shape;
   }
 
@@ -208,13 +209,20 @@ async function convertText(layer: PsdLayer, base: Record<string, unknown>, origi
   const capsOf = (s: TextStyle) => CAPS[s.fontCaps ?? 0] ?? "none";
   const size = sizeOf(style);
   const align = { left: "start", center: "center", right: "end", "justify-left": "justify", "justify-center": "justify", "justify-right": "justify", "justify-all": "justify" } as const;
-  const content = lineBreaks(text.text).replace(/\n$/, "");
+  const spacing = paragraphSpacing(text, ctx, String(base.name));
+  // Only paragraphs with space between them need their soft line breaks told apart.
+  const breaks = (t: string) => t.replaceAll("\r", "\n").replaceAll("\u0003", spacing ? "\u2028" : "\n");
+  const content = breaks(text.text).replace(/\n$/, "");
   const textStyle: Record<string, unknown> = { font: await fontFamily(style.font?.name, ctx), size };
   if (style.fillColor) textStyle.fill = hex(style.fillColor);
   if (style.tracking) textStyle.tracking = style.tracking;
   if (leadingOf(style)) textStyle.leading = leadingOf(style);
   if (style.fauxBold) textStyle.weight = 700;
   if (capsOf(style) !== "none") textStyle.caps = capsOf(style);
+  // Kerning set to 0 isn't read: files also have it where nobody turned kerning off.
+  if (style.ligatures === false) textStyle.features = { liga: false };
+  if (spacing?.before) textStyle.spaceBefore = round(spacing.before * scale, 2);
+  if (spacing?.after) textStyle.spaceAfter = round(spacing.after * scale, 2);
   const justification = text.paragraphStyle?.justification ?? text.paragraphStyleRuns?.[0]?.style.justification;
   if (justification && justification !== "left") textStyle.align = align[justification];
 
@@ -247,7 +255,7 @@ async function convertText(layer: PsdLayer, base: Record<string, unknown>, origi
     const runs = [];
     for (const { length, style: own } of text.styleRuns) {
       const run: TextStyle = { ...shared, ...own };
-      const piece = lineBreaks(text.text.slice(at, at + length));
+      const piece = breaks(text.text.slice(at, at + length));
       at += length;
       const r: Record<string, unknown> = { text: piece };
       if (run.font?.name && run.font.name !== style.font?.name) r.font = await fontFamily(run.font.name, ctx);
@@ -257,6 +265,7 @@ async function convertText(layer: PsdLayer, base: Record<string, unknown>, origi
       if (leadingOf(run) !== leadingOf(style)) r.leading = leadingOf(run) ?? round(sizeOf(run) * AUTO_LEADING, 2);
       if (Boolean(run.fauxBold) !== Boolean(style.fauxBold)) r.weight = run.fauxBold ? 700 : 400;
       if (capsOf(run) !== capsOf(style)) r.caps = capsOf(run);
+      if ((run.ligatures ?? true) !== (style.ligatures ?? true)) r.features = { liga: run.ligatures ?? true };
       runs.push(r);
     }
     // Photoshop ends text with a paragraph mark Gesso doesn't keep.
@@ -268,8 +277,20 @@ async function convertText(layer: PsdLayer, base: Record<string, unknown>, origi
   return out as Layer;
 }
 
-/** Photoshop ends a paragraph with \r and breaks a line inside one (Shift+Return) with \u0003. */
-const lineBreaks = (text: string) => text.replaceAll("\r", "\n").replaceAll("\u0003", "\n");
+/** The space between a text's paragraphs, from those it shows between: not above the first, nor below the last. */
+function paragraphSpacing(text: NonNullable<PsdLayer["text"]>, ctx: Ctx, name: string): { before: number; after: number } | undefined {
+  const styles = (text.paragraphStyleRuns ?? []).flatMap(({ length, style }, i, runs) => {
+    const from = runs.slice(0, i).reduce((n, r) => n + r.length, 0);
+    // A run can cover several paragraphs; one ends at each \r.
+    const ends = text.text.slice(from, from + length).replace(/[\r\n]$/, "").match(/[\r\n]/g)?.length ?? 0;
+    return Array.from({ length: ends + 1 }, () => ({ ...text.paragraphStyle, ...style }));
+  });
+  const shared = text.paragraphStyle ?? {};
+  const [before, after] = styles.length ? [styles.slice(1).map((s) => s.spaceBefore ?? 0), styles.slice(0, -1).map((s) => s.spaceAfter ?? 0)] : [[shared.spaceBefore ?? 0], [shared.spaceAfter ?? 0]];
+  if ([before, after].some((all) => all.some((v) => v !== all[0]))) ctx.warnings.push(`text "${name}" has paragraphs with different spacing; Gesso gives them all the first one's`);
+  const out = { before: before[0] ?? 0, after: after[0] ?? 0 };
+  return out.before || out.after ? out : undefined;
+}
 
 /**
  * How the file places a text box's first line. Photoshop 2027 measures it by the capitals and says so in the
@@ -298,20 +319,26 @@ async function fontFamily(postscriptName: string | undefined, ctx: Ctx): Promise
   return family;
 }
 
-function convertShape(layer: PsdLayer, base: Record<string, unknown>, origin: Box, ctx: Ctx): Layer | undefined {
+async function convertShape(layer: PsdLayer, base: Record<string, unknown>, origin: Box, ctx: Ctx): Promise<Layer | undefined> {
   const fill = layer.vectorStroke?.fillEnabled === false ? undefined : layer.vectorFill ? paint(layer.vectorFill) : undefined;
   const strokeContent = layer.vectorStroke?.strokeEnabled && layer.vectorStroke.content ? paint(layer.vectorStroke.content) : undefined;
   const vs = layer.vectorStroke;
+  const width = vs?.lineWidth?.value ?? 1;
+  // Dashes are counted in stroke widths, and only the first pair is kept.
+  const [on, off] = (vs?.lineDashSet ?? []).map((v) => round(v.value * width, 2));
   const stroke = strokeContent
     ? {
         paint: strokeContent,
-        width: vs?.lineWidth?.value ?? 1,
+        width,
         ...(vs?.lineCapType && vs.lineCapType !== "butt" ? { cap: vs.lineCapType } : {}),
         ...(vs?.lineJoinType && vs.lineJoinType !== "miter" ? { join: vs.lineJoinType } : {}),
+        ...(on !== undefined && (off ?? on) > 0 ? { dash: [on, off ?? on] } : {}),
       }
     : undefined;
   if (fill === null || strokeContent === null) return undefined;
-  const paths = layer.vectorMask?.paths ?? [];
+  let paths = layer.vectorMask?.paths ?? [];
+  // A shape that starts by subtracting is cut out of the whole canvas.
+  if (paths[0]?.operation === "subtract") paths = [wholeCanvas(origin), ...paths];
   if (!paths.length) {
     // A fill layer without a vector mask covers the whole canvas.
     return { ...base, type: "shape", shape: { kind: "rect" }, ...(fill ? { fill } : {}), frame: { x: 0, y: 0, w: origin.w, h: origin.h } } as Layer;
@@ -320,9 +347,34 @@ function convertShape(layer: PsdLayer, base: Record<string, unknown>, origin: Bo
   const xs = points.map((p) => p[0]!);
   const ys = points.map((p) => p[1]!);
   const frame = { x: Math.min(...xs) - origin.x, y: Math.min(...ys) - origin.y, w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
-  const shape = asRect(paths) ? { kind: "rect" } : { kind: "path", d: svgPath(paths, frame.x + origin.x, frame.y + origin.y) };
+  const shape = asRect(paths) ? { kind: "rect" } : { kind: "path", d: await outline(paths, frame.x + origin.x, frame.y + origin.y) };
   if (layer.vectorMask?.invert) ctx.warnings.push(`shape "${base.name}": inverted vector masks aren't supported; imported uninverted`);
   return { ...base, type: "shape", shape, ...(fill ? { fill } : {}), ...(stroke ? { stroke } : {}), frame: rounded(frame) } as Layer;
+}
+
+const wholeCanvas = ({ x, y, w, h }: Box): BezierPath => ({
+  open: false,
+  operation: "combine",
+  fillRule: "non-zero",
+  knots: [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(([px, py]) => ({ linked: false, points: [px!, py!, px!, py!, px!, py!] })),
+});
+
+const PATH_OPS = { combine: "add", subtract: "subtract", intersect: "intersect", exclude: "exclude" } as const;
+
+/**
+ * A shape's outlines as one path. Photoshop combines a shape's parts by their operations, a subpath without one
+ * belonging to the part before it, and fills each part by its own rule. Gesso's paths all fill by the non-zero rule.
+ */
+async function outline(paths: BezierPath[], ox: number, oy: number): Promise<string> {
+  const parts: BezierPath[][] = [];
+  for (const path of paths) {
+    if (path.operation || !parts.length) parts.push([path]);
+    else parts.at(-1)!.push(path);
+  }
+  const evenOdd = (part: BezierPath[]) => part.length > 1 && part[0]!.fillRule === "even-odd";
+  const plain = parts.every((part, i) => (i === 0 || part[0]!.operation === "combine") && !evenOdd(part));
+  if (plain || paths.some((p) => p.open)) return svgPath(paths, ox, oy);
+  return combinePaths(parts.map((part) => ({ d: svgPath(part, ox, oy), evenOdd: evenOdd(part), op: PATH_OPS[part[0]!.operation ?? "combine"] })));
 }
 
 /** Four corner knots with no curves, on axis-aligned edges: a plain rectangle. */

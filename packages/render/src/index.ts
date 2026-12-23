@@ -3,6 +3,8 @@ export {
   renderArtboard,
   renderDoc,
   renderLayerParts,
+  settleDoc,
+  textFit,
   filterCacheStats,
   layerTransform,
   compose,
@@ -14,6 +16,7 @@ export {
   softProof,
   type LayerPart,
   type LayerParts,
+  type TextFit,
   type TextLine,
   type Backdrop,
   type Rendered,
@@ -33,3 +36,4 @@ export { clippingMap, matteMap, matteReport, cropRendered, difference, measure, 
 export { alignTo, blendWeights, stackMasks, type Alignment, type Rgba } from "./stack.js";
 export { refineMask, computeCalculations } from "./masks.js";
 export { fontFor, loadFonts, missingFonts, postscriptName, type FontChoice, type LoadedFont, type LoadedFonts, type MissingFont } from "./docFonts.js";
+export { combinePaths, type PathPart } from "./paths.js";

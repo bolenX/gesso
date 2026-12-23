@@ -44,7 +44,8 @@ function describe(layer: Layer, isClipBase: boolean): string {
   const label = layer.type === "text" ? layer.content : layer.meta?.description;
   if (label) parts.push(JSON.stringify(truncate(label, 40)));
   const anchor = anchorOf(layer.frame);
-  if (anchor) parts.push(anchor);
+  if (layer.after) parts.push(`after ${layer.after.layer}${layer.after.gap ? ` ${layer.after.gap > 0 ? "+" : ""}${layer.after.gap}px` : ""}`);
+  else if (anchor) parts.push(anchor);
   return parts.join(" ").replace(/\s+$/, "");
 }
 

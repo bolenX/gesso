@@ -275,11 +275,17 @@ export function semanticErrors(doc: Doc): string[] {
   let lumaRefs: Array<[string, string]> = [];
   let imageRefs: Array<[string, string]> = [];
   let images = new Set<string>();
+  let byId = new Map<string, Layer>();
+  let parents = new Map<string, string>();
   const checkLayers = (layers: Layer[], where: string) => {
     layers.forEach((layer, i) => {
       if (seen.has(layer.id)) errors.push(`duplicate layer id "${layer.id}" in ${where}`);
       seen.add(layer.id);
+      byId.set(layer.id, layer);
       if (layer.type === "image") images.add(layer.id);
+      if (layer.type === "shape" && layer.shape.kind === "arc" && !layer.shape.thickness && !layer.stroke) {
+        errors.push(`arc "${layer.id}" is a line with nothing to draw it: give its shape a "thickness" to paint it with the fill, or give the layer a "stroke"`);
+      }
       if (layer.clip && (i === 0 || layers.slice(0, i).every((l) => l.clip))) {
         errors.push(`layer "${layer.id}" clips but has no base layer below it in ${where}`);
       }
@@ -309,7 +315,10 @@ export function semanticErrors(doc: Doc): string[] {
       if (layer.type === "smart" && !doc.symbols?.[layer.symbol]) {
         errors.push(`layer "${layer.id}" places missing symbol "${layer.symbol}"`);
       }
-      if (layer.type === "group") checkLayers(layer.children, `group "${layer.id}"`);
+      if (layer.type === "group") {
+        for (const child of layer.children) parents.set(child.id, layer.id);
+        checkLayers(layer.children, `group "${layer.id}"`);
+      }
     });
   };
   // Layer IDs are unique within an artboard (or symbol); artboards adapted from one design share them.
@@ -322,7 +331,13 @@ export function semanticErrors(doc: Doc): string[] {
     lumaRefs = [];
     imageRefs = [];
     images = new Set();
+    byId = new Map();
+    parents = new Map();
     checkLayers(layers, where);
+    for (const layer of byId.values()) {
+      const problem = afterProblem(layer, byId, parents);
+      if (problem) errors.push(`layer "${layer.id}" in ${where} is placed after ${problem}`);
+    }
     for (const [id, ref] of lumaRefs) {
       if (!seen.has(ref)) errors.push(`mask on "${id}" in ${where} refers to missing layer "${ref}"`);
     }
@@ -331,6 +346,25 @@ export function semanticErrors(doc: Doc): string[] {
     }
   }
   return errors;
+}
+
+/** What's wrong with the text a layer is placed after, if anything. */
+function afterProblem(layer: Layer, byId: Map<string, Layer>, parents: Map<string, string>): string | undefined {
+  if (!layer.after) return undefined;
+  const target = byId.get(layer.after.layer);
+  if (!target) return `"${layer.after.layer}", which isn't there`;
+  if (target.type !== "text") return `"${target.id}", which is ${target.type === "image" || target.type === "adjustment" ? "an" : "a"} ${target.type} layer; it needs a text layer`;
+  if (target.path) return `"${target.id}", which is set on a path`;
+  if (layer.type === "adjustment") return `"${target.id}", but adjustments have no place of their own`;
+  // Following what it follows, and the groups those sit in, mustn't lead back here.
+  const seen = new Set<string>();
+  const moves = (id: string | undefined): boolean => {
+    if (id === undefined || seen.has(id)) return false;
+    if (id === layer.id) return true;
+    seen.add(id);
+    return moves(byId.get(id)?.after?.layer) || moves(parents.get(id));
+  };
+  return moves(target.id) ? `"${target.id}", whose own place depends on "${layer.id}"` : undefined;
 }
 
 /** Every layer in the document's artboards and symbols, groups included. */

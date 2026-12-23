@@ -136,10 +136,33 @@ export const Frame = z.union([
 ]);
 export type Frame = z.infer<typeof Frame>;
 
+const Radius = z.number().nonnegative();
+/** Degrees from the top, clockwise; a negative sweep runs anticlockwise. */
+const Angles = { start: z.number(), sweep: z.number().min(-360).max(360) };
+
 const BasicShape = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("rect"), radius: z.number().nonnegative().optional() }),
+  /** One radius for every corner, or [top-left, top-right, bottom-right, bottom-left], each up to the size of the box. */
+  z.object({ kind: z.literal("rect"), radius: z.union([Radius, z.tuple([Radius, Radius, Radius, Radius])]).optional() }),
   z.object({ kind: z.literal("ellipse") }),
   z.object({ kind: z.literal("path"), d: z.string() }),
+  /**
+   * Part of the ellipse in the box. With a `thickness` it's a band inside the box's edge, painted with the
+   * layer's fill; without one it's a line, drawn with the layer's stroke. Round caps reach past both ends.
+   */
+  z.object({ kind: z.literal("arc"), ...Angles, thickness: z.number().positive().optional(), cap: z.enum(["butt", "round"]).optional() }),
+  /** A filled sector of the ellipse in the box. */
+  z.object({ kind: z.literal("pie"), ...Angles }),
+  /** Equal cells filling the box, drawn from number `from` (0 is the first), row by row, for `count` cells: all of them when left out. */
+  z.object({
+    kind: z.literal("grid"),
+    columns: z.number().int().min(1).max(100),
+    rows: z.number().int().min(1).max(100),
+    gap: z.number().nonnegative().optional(),
+    from: z.number().int().nonnegative().optional(),
+    count: z.number().int().nonnegative().optional(),
+    /** Rounds each cell's corners; half the cell's size makes dots. */
+    radius: Radius.optional(),
+  }),
 ]);
 export const Shape = z.discriminatedUnion("kind", [
   ...BasicShape.options,
@@ -506,6 +529,12 @@ const LayerBase = z.object({
   filters: z.array(Filter).optional(),
   effects: z.array(Effect).optional(),
   frame: Frame,
+  /**
+   * Places the layer beside a text layer on the same artboard, and keeps it there when that text changes: its ink
+   * starts `gap` px past the end of the text's last line, on the same baseline (text by its first line, anything
+   * else by the bottom of its frame). Beside right-to-left text it goes to the left. The frame still gives the size.
+   */
+  after: z.object({ layer: Id, gap: z.number().optional() }).optional(),
   /** Degrees clockwise, around the centre of the layer's box. Masks stay in place. */
   rotation: z.number().optional(),
   /** Mirrors the layer around the centre of its box, before rotation. */
@@ -541,6 +570,8 @@ export const Stroke = z.object({
   cap: z.enum(["butt", "round", "square"]).optional(),
   /** Corners: miter (default), round or bevel. */
   join: z.enum(["miter", "round", "bevel"]).optional(),
+  /** Dashes: px drawn, px skipped, from the start of the outline. [0, gap] with a round cap is a dotted line. */
+  dash: z.tuple([z.number().nonnegative(), z.number().positive()]).optional(),
 });
 
 export const ShapeLayer = LayerBase.extend({
@@ -549,6 +580,16 @@ export const ShapeLayer = LayerBase.extend({
   fill: Paint.optional(),
   stroke: Stroke.optional(),
 });
+
+/**
+ * OpenType features by their tags: kerning, ligatures and contextual alternates (all three on unless set to
+ * false; script fonts join their letters with the last two), stylistic sets, lining and tabular figures, fractions.
+ */
+export const FONT_FEATURES = ["kern", "liga", "calt", ...Array.from({ length: 20 }, (_, i) => `ss${String(i + 1).padStart(2, "0")}`), "lnum", "tnum", "frac"] as [string, ...string[]];
+const Features = z.record(
+  z.string().refine((tag) => FONT_FEATURES.includes(tag), (tag) => ({ message: `"${tag}" isn't a feature Gesso sets: use kern, liga, calt, ss01 to ss20, lnum, tnum or frac` })),
+  z.boolean(),
+);
 
 /** Where a text box's first line sits: see TextLayer.box. */
 const FirstBaseline = z.union([z.enum(["cap-height", "ascent", "half-leading"]), z.number()]);
@@ -564,6 +605,10 @@ export const TextStyle = z.object({
   align: z.enum(["start", "center", "end", "justify"]).optional(),
   /** All Caps or Small Caps as a style: the letters in `content` stay as typed. */
   caps: z.enum(["all", "small"]).optional(),
+  features: Features.optional(),
+  /** Paragraph spacing in px, between paragraphs only: nothing is added above the first or below the last. */
+  spaceBefore: z.number().nonnegative().optional(),
+  spaceAfter: z.number().nonnegative().optional(),
 });
 
 /** A stretch of text with its own styling; anything left out comes from the layer's style. */
@@ -578,6 +623,8 @@ export const TextRun = z.object({
   leading: z.number().optional(),
   /** "none" turns the layer's caps off for this stretch. */
   caps: z.enum(["all", "small", "none"]).optional(),
+  /** Added to the layer's own features. */
+  features: Features.optional(),
 });
 
 export const TextLayer = LayerBase.extend({
