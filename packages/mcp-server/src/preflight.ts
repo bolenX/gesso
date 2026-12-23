@@ -1,5 +1,6 @@
 import { PRESETS, type Doc, type Layer } from "@gesso/core";
-import { resolveFrame, settleDoc, textFit, type AssetLoader, type Box, type TextFit } from "@gesso/render";
+import { defaultAssetLoader, resolveFrame, settleDoc, textFit, type AssetLoader, type Box, type TextFit } from "@gesso/render";
+import { placeIssues, type Subject } from "./templateChecks.js";
 
 // Preflight: layout problems an agent can't always see in a small preview, found from the document itself.
 
@@ -18,7 +19,8 @@ function minTextSize(preset: string | undefined, shorter: number): number {
   return Math.max(10, Math.round(shorter * 0.02));
 }
 
-export async function preflight(original: Doc, artboardId: string, loader?: AssetLoader): Promise<Issue[]> {
+/** Subjects (a face, a product) are boxes in artboard px that text should stay clear of. */
+export async function preflight(original: Doc, artboardId: string, loader?: AssetLoader, subjects: Subject[] = []): Promise<Issue[]> {
   const options = loader ? { loader } : {};
   const doc = await settleDoc(original, options);
   const artboard = doc.artboards.find((a) => a.id === artboardId)!;
@@ -43,6 +45,8 @@ export async function preflight(original: Doc, artboardId: string, loader?: Asse
       else if (layer.opacity === 0 && !hidden) add(layer, "info", "opacity is 0, so it's invisible");
       const key = layer.type === "text" || KEY_ROLES.has(layer.meta?.role ?? "");
       if (!off && key) {
+        // A text box may be roomier than its words: only the letters count.
+        const box = fits.get(layer.id)?.ink ?? resolveFrame(layer.frame, parent);
         const cut = box.x < -0.5 || box.y < -0.5 || box.x + box.w > w + 0.5 || box.y + box.h > h + 0.5;
         if (cut) add(layer, "error", `extends past the artboard (${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.w)}×${Math.round(box.h)} on ${w}×${h}), so it's cut off`);
         if (safe) {
@@ -74,6 +78,7 @@ export async function preflight(original: Doc, artboardId: string, loader?: Asse
     }
   };
   visit(artboard.layers, { x: 0, y: 0, w, h }, false);
+  issues.push(...(await placeIssues(original, artboardId, loader ?? defaultAssetLoader(), subjects)));
   const order = { error: 0, warning: 1, info: 2 };
   return issues.sort((a, b) => order[a.severity] - order[b.severity]);
 }

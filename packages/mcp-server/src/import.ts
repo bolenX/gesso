@@ -40,6 +40,14 @@ export async function importAsset(request: ImportRequest, baseDir: string, confi
     bytes = await toMask(bytes);
     uri = undefined;
   }
+  if (request.kind === undefined || request.kind === "image") {
+    // Phones save photos as the sensor saw them, with a note of how to turn them; the copy is turned already.
+    const upright = await turned(bytes);
+    if (upright) {
+      bytes = upright;
+      uri = undefined;
+    }
+  }
   const asset = await describe(bytes, request);
   if (uri === undefined) {
     // Downloaded or pasted: keep a copy in the Gesso folder.
@@ -80,6 +88,14 @@ export async function readSource({ source, data }: { source?: string; data?: str
     uri = fontUri(path, baseDir);
   }
   return { bytes, uri, extension };
+}
+
+/** The photo as it should be seen, when its file says to turn it. */
+async function turned(bytes: Uint8Array): Promise<Buffer | undefined> {
+  const meta = await sharp(bytes).metadata().catch(() => undefined);
+  if (!meta || (meta.orientation ?? 1) === 1) return undefined;
+  const image = sharp(bytes).autoOrient().keepIccProfile();
+  return (meta.format === "jpeg" ? image.jpeg({ quality: 95, chromaSubsampling: "4:4:4" }) : image).toBuffer();
 }
 
 /** A grey PNG, white where selected: the alpha of a cut-out, or the luminance of an opaque mask. */
