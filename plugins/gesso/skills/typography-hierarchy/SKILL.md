@@ -29,3 +29,20 @@ The `type-scale` recipe sets all three levels from a base, a ratio and a font, s
 - **Line length.** Body text at 45–75 characters per line. Narrow the text frame instead of shrinking the type.
 - **One alignment.** Left-align by default. Centre only short, symmetrical layouts.
 - **Contrast.** Headline against background: the strongest contrast on the page.
+
+## A last word in another font
+
+Make the word its own text layer and place it with `after`, so it stays put when the headline changes:
+
+```json
+{ "id": "script-word", "type": "text", "content": "care", "style": { "font": "<script font>", "size": 110 }, "frame": { "x": 0, "y": 0, "w": 400, "h": 140 }, "after": { "layer": "headline", "gap": 22 } }
+```
+
+It starts 22 px past the headline's last word, on the same baseline. Keep a script font's tracking at 0, or its letters come apart.
+
+## Details
+
+- **Figures.** Use `"features": { "tnum": true }` for numbers in columns, so digits line up. Put `"frac": true` on a run holding only the fraction.
+- **Alternates.** `ss01` to `ss20` switch on a font's stylistic sets. Gesso can't write them into a PSD yet, so the export warns which to turn on in Photoshop.
+- **Paragraphs.** Space them with `spaceAfter` (about half the leading) rather than blank lines.
+- **Check.** `canvas_inspect` with `preflight: true` finds a word alone on a last line, a word split in two, overflow, and body text (`meta.role: "body"`) that changes size between artboards.

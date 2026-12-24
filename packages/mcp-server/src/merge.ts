@@ -40,6 +40,7 @@ export async function alignLayers(doc: Doc, request: AlignRequest, loader: Asset
   const results = [];
   for (const [k, id] of request.layers.entries()) {
     const layer = findLayer(doc, request.artboard, id);
+    if (layer.after) throw new Error(`Layer "${id}" is placed after "${layer.after.layer}", which decides where it goes; set its "after" to null before aligning`);
     if ("anchor" in layer.frame) throw new Error(`Layer "${id}" is placed by anchor; give it an absolute frame (x, y, w, h) before aligning`);
     const a = alignTo(ref!, moving[k]!, { ...(request.scale ? { scale: true } : {}), ...(request.rotation ? { rotation: true } : {}) });
     const { x, y, w, h } = layer.frame;

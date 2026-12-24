@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Artboard, Doc, Layer, Mask, Op } from "@gesso/core";
-import { resolveFrame, type AssetLoader, type Box } from "@gesso/render";
+import { resolveFrame, settleDoc, type AssetLoader, type Box } from "@gesso/render";
 import sharp from "sharp";
 
 // Gesso never calls an image model. gen_prepare writes a provider-neutral job (images,
@@ -85,6 +85,7 @@ const NEGATIVE = "text, letters, logos, watermark, borders, frames, duplicated s
 
 /** show rewrites the paths job.json lists, so a shared server's job files don't give its folders away. */
 export async function prepareJob(doc: Doc, request: JobRequest, baseDir: string, loader: AssetLoader, show?: (path: string) => string): Promise<Job> {
+  doc = await settleDoc(doc, { loader });
   const artboard = doc.artboards.find((a) => a.id === request.artboard);
   if (!artboard) throw new Error(`No artboard "${request.artboard}". Artboards: ${doc.artboards.map((a) => a.id).join(", ")}`);
   const found = findLayer(artboard, request.layer);

@@ -4,7 +4,23 @@ Versions of `gesso-mcp`, the npm package and Claude Desktop extension. Each vers
 
 ## Unreleased
 
-The first part of letting agents work from a PSD template with Gesso's tools alone: opening a PSD and exporting it again now keeps its fonts, its text positions and its overlays.
+The first parts of letting agents work from a PSD template with Gesso's tools alone. Opening a PSD and exporting it again now keeps its fonts, its text positions and its overlays, and charts, icons and headlines in two fonts no longer need any calculating.
+
+### Typography and shapes
+
+- **New shapes, all live in Photoshop:** rectangles with a radius per corner (`radius: [tl, tr, br, bl]`, up to the whole box), `arc` (part of a ring, or a line with a stroke), `pie`, and `grid` (rows of cells as one shape, drawing `count` of them from cell `from`). Angles are in degrees from the top, clockwise.
+- **Dashed and dotted strokes:** `stroke.dash: [on, off]`, kept in the PSD, SVG and PDF, and read from PSDs.
+- **`svg_import`** adds an SVG icon or logo as live shapes, recoloured and with a line weight if you like. One colour becomes one shape layer.
+- **Place a layer beside text:** `after: { layer, gap }` starts it past the last word of a text, on the same baseline, and it follows when that text changes. Made for headlines whose last word is in a script font.
+- **OpenType features** on styles and runs: `kern`, `liga`, `calt`, `ss01` to `ss20`, `lnum`, `tnum` and `frac`, in renders, SVG and PDF. PSDs keep kerning and ligatures; the export names the others, to turn on in Photoshop.
+- **Paragraph spacing:** `spaceBefore` and `spaceAfter`, written to PSDs and read from them.
+- **`canvas_inspect` with `textFit: true`** measures how text really falls: the box around its letters, each line with its words and baseline, and any overflow.
+- **Preflight finds more:** a word alone on the last line, a word split across lines, text past its box, and body text that changes size between artboards.
+- **Fixed: combined shapes lost their holes** in SVG, PDF and PSD exports, so a ring made by cutting one ellipse out of another came out solid.
+- **Fixed: opening a PSD lost its shapes' holes and dashes.** Parts that subtract, intersect or exclude are now followed.
+- **Fixed: adapting a design to another size** left path shapes, combined shapes, curved text and a run's own leading at their old size.
+
+### Opening and exporting PSDs
 
 - **New fonts work at once.** `font_list` and `psd_import` find a font as soon as it's in the workspace, without a restart.
 - **A font can be named any usual way**: the asset's family, the PostScript name, the full name, the family and style, or the family with a weight. Capitals, spaces and hyphens don't matter. The preview, PSD, SVG and PDF all look names up the same way, and a PSD always gets the font's real PostScript name. Before, only the exact asset name worked and anything else was drawn in another font without stopping.

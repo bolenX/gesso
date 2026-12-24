@@ -31,6 +31,51 @@ describe("reflowArtboard", () => {
     expect(layers[1]).toMatchObject({ frame: { anchor: "top", margin: 20, w: "80%", h: 60 }, style: { size: 50 } });
   });
 
+  it("scales what shapes are drawn with: paths, corner radii, bands, grids, dashes and combined parts", () => {
+    const shape = (id: string, shape: object, extra: object = {}) => ({ ...rect(id, { x: 100, y: 100, w: 200, h: 200 }), shape, ...extra }) as Layer;
+    const { layers } = reflowArtboard(
+      board([
+        shape("path", { kind: "path", d: "M0 0h200v200c-10 -20 -30-40-50 1e1A20 40 30 0110 20a20 20 0 1 0 5 5Z" }),
+        shape("corners", { kind: "rect", radius: [10, 20, 30, 0] }, { stroke: { paint: "#000000", width: 4, dash: [12, 6] } }),
+        shape("arc", { kind: "arc", start: 0, sweep: 90, thickness: 20 }),
+        shape("grid", { kind: "grid", columns: 4, rows: 2, gap: 8, radius: 4 }),
+        shape("ring", { kind: "compound", parts: [{ shape: { kind: "ellipse" } }, { shape: { kind: "rect", radius: 8 }, frame: { x: 50, y: 50, w: 100, h: 100 }, op: "subtract" }] }),
+        // Spans the width, so it stretches: the path follows its box.
+        { ...shape("wave", { kind: "path", d: "M0 0L1000 100V200H0Z" }), frame: { x: 0, y: 800, w: 1000, h: 200 } } as Layer,
+      ]),
+      { w: 1000, h: 500 },
+    );
+    const [path, corners, arc, grid, ring, wave] = layers.map((l) => (l as Extract<Layer, { type: "shape" }>).shape);
+    expect(path).toEqual({ kind: "path", d: "M0 0h100v100c-5 -10 -15 -20 -25 5A10 20 30 0 1 5 10a10 10 0 1 0 2.5 2.5Z" });
+    expect(corners).toEqual({ kind: "rect", radius: [5, 10, 15, 0] });
+    expect(layers[1]).toMatchObject({ stroke: { width: 2, dash: [6, 3] } });
+    expect(arc).toMatchObject({ thickness: 10, sweep: 90 });
+    expect(grid).toMatchObject({ gap: 4, radius: 2, columns: 4 });
+    expect(ring).toEqual({ kind: "compound", parts: [{ shape: { kind: "ellipse" } }, { shape: { kind: "rect", radius: 4 }, frame: { x: 25, y: 25, w: 50, h: 50 }, op: "subtract" }] });
+    expect(wave).toEqual({ kind: "path", d: "M0 0L1000 50V100H0Z" });
+  });
+
+  it("scales a text layer's line spacing, first baseline and path", () => {
+    const text = {
+      id: "t",
+      name: "t",
+      type: "text",
+      content: "Hi all",
+      style: { font: "A", size: 100, leading: 120, spaceBefore: 10, spaceAfter: 30 },
+      runs: [{ text: "Hi " }, { text: "all", size: 50, leading: 60 }],
+      box: { kind: "point", firstBaseline: 80 },
+      path: { d: "M0 50Q100 0 200 50", offset: 20 },
+      frame: { x: 100, y: 100, w: 200, h: 200 },
+    } as unknown as Layer;
+    const { layers } = reflowArtboard(board([text]), { w: 500, h: 500 });
+    expect(layers[0]).toMatchObject({
+      style: { size: 50, leading: 60, spaceBefore: 5, spaceAfter: 15 },
+      runs: [{ text: "Hi " }, { size: 25, leading: 30 }],
+      box: { firstBaseline: 40 },
+      path: { d: "M0 25Q50 0 100 25", offset: 10 },
+    });
+  });
+
   it("scales filter sizes with the layout, within each parameter's range", () => {
     const card = { ...rect("card", { x: 100, y: 100, w: 200, h: 200 }), filters: [{ kind: "box-blur", radius: 8 }, { kind: "crystallize", size: 4 }, { kind: "displace", map: "m", scale: [20, 10] }, { kind: "pinch", amount: 50 }] } as Layer;
     const { layers } = reflowArtboard(board([card]), { w: 500, h: 500 });

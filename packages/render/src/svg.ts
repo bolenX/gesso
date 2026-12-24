@@ -1,10 +1,10 @@
 import type { Artboard, Doc, Layer, Paint } from "@gesso/core";
-import { displayRuns, gradientAngle, isComputedMask, isKeyMask, isStandardBlend, paintColor } from "@gesso/core";
+import { displayRuns, gradientAngle, isComputedMask, isKeyMask, isPrimitive, isStandardBlend, paintColor, shapePath, strokeCap } from "@gesso/core";
 import sharp from "sharp";
 import { defaultAssetLoader, type AssetLoader } from "./assets.js";
 import { fontFor, loadFonts, type LoadedFont } from "./docFonts.js";
 import { resolveFrame, type Box } from "./layout.js";
-import { encode, layerTransform, renderArtboard, renderLayerParts, type LayerPart } from "./render.js";
+import { encode, layerTransform, renderArtboard, renderLayerParts, settleDoc, type LayerPart } from "./render.js";
 
 // SVG export. Everything SVG can express stays vector and editable: shapes, gradients, strokes,
 // images, groups, opacity, blend modes, rotation, vector masks, and text as real <text> (with
@@ -39,9 +39,10 @@ type Ctx = {
 };
 
 export async function writeSvg(doc: Doc, artboardId: string, options: SvgOptions = {}): Promise<SvgResult> {
+  const loader = options.loader ?? defaultAssetLoader();
+  doc = await settleDoc(doc, { loader });
   const artboard = doc.artboards.find((a) => a.id === artboardId);
   if (!artboard) throw new Error(`No artboard "${artboardId}"`);
-  const loader = options.loader ?? defaultAssetLoader();
   const { parts, warnings } = await renderLayerParts(doc, artboardId, { loader });
   const pdf = options.target === "pdf";
   const { fonts: faces } = await loadFonts(doc, loader);
@@ -153,22 +154,23 @@ function shape(layer: Extract<Layer, { type: "shape" }>, box: Box, ctx: Ctx): st
   if (layer.fillOpacity !== undefined && layer.fillOpacity < 1) attrs.push(`fill-opacity="${layer.fillOpacity}"`);
   if (layer.stroke) {
     attrs.push(`stroke="${paintRef(layer.stroke.paint, box, ctx)}"`, `stroke-width="${num(layer.stroke.width)}"`);
-    if (layer.stroke.cap) attrs.push(`stroke-linecap="${layer.stroke.cap}"`);
+    const cap = strokeCap(layer);
+    if (cap) attrs.push(`stroke-linecap="${cap}"`);
     if (layer.stroke.join) attrs.push(`stroke-linejoin="${layer.stroke.join}"`);
+    if (layer.stroke.dash) attrs.push(`stroke-dasharray="${layer.stroke.dash.map(num).join(" ")}"`);
   }
   const combined = layer.shape.kind === "compound" ? ctx.parts.get(layer.id)?.svgPath : undefined;
   if (combined !== undefined) return `<path d="${esc(combined)}" ${attrs.join(" ")}/>`;
-  return shapeElement(layer.shape, box, attrs.join(" "));
+  return shapeElement(layer.shape, box, attrs.join(" "), !!layer.stroke?.dash);
 }
 
-function shapeElement(s: Extract<Layer, { type: "shape" }>["shape"], box: Box, attrs: string): string {
-  if (s.kind === "rect") {
-    const r = Math.min(s.radius ?? 0, box.w / 2, box.h / 2);
-    return `<rect x="${num(box.x)}" y="${num(box.y)}" width="${num(box.w)}" height="${num(box.h)}"${r ? ` rx="${num(r)}"` : ""} ${attrs}/>`;
-  }
-  if (s.kind === "ellipse") return `<ellipse cx="${num(box.x + box.w / 2)}" cy="${num(box.y + box.h / 2)}" rx="${num(box.w / 2)}" ry="${num(box.h / 2)}" ${attrs}/>`;
+/** `outline` writes a rectangle or ellipse as a path too, so its dashes start where the render's do. */
+function shapeElement(s: Extract<Layer, { type: "shape" }>["shape"], box: Box, attrs: string, outline = false): string {
   if (s.kind === "compound") return ""; // drawn from its combined outline (see shape) or rendered
-  return `<path d="${esc(s.d)}" transform="translate(${num(box.x)} ${num(box.y)})" ${attrs}/>`;
+  if (outline || !isPrimitive(s)) return `<path d="${esc(shapePath(s, box.w, box.h))}" transform="translate(${num(box.x)} ${num(box.y)})" ${attrs}/>`;
+  if (s.kind === "ellipse") return `<ellipse cx="${num(box.x + box.w / 2)}" cy="${num(box.y + box.h / 2)}" rx="${num(box.w / 2)}" ry="${num(box.h / 2)}" ${attrs}/>`;
+  const r = Math.min(s.radius ?? 0, box.w / 2, box.h / 2);
+  return `<rect x="${num(box.x)}" y="${num(box.y)}" width="${num(box.w)}" height="${num(box.h)}"${r ? ` rx="${num(r)}"` : ""} ${attrs}/>`;
 }
 
 async function image(layer: Extract<Layer, { type: "image" }>, box: Box, ctx: Ctx): Promise<string> {
@@ -198,19 +200,26 @@ function text(layer: Extract<Layer, { type: "text" }>, part: LayerPart, ctx: Ctx
   const size = part.fontSize ?? style.size;
   const k = size / style.size;
   const base = svgFont(style.font, style.weight, ctx);
+  // A PDF's fonts carry their features in their name: see pdf.ts.
+  const family = (name: string, features?: Record<string, boolean>) => (ctx.pdf ? featureFont(name, features) : name);
+  const settings = (features?: Record<string, boolean>) =>
+    features && Object.keys(features).length && !ctx.pdf ? [`style="font-feature-settings:${Object.entries(features).map(([tag, on]) => `'${tag}' ${on ? 1 : 0}`).join(",")}"`] : [];
   const attrs = [
-    `font-family="${esc(base.family)}"`,
+    `font-family="${esc(family(base.family, style.features))}"`,
     `font-size="${num(size)}"`,
     `fill="${style.fill === undefined ? "#000000" : esc(colorOf(paintColor(style.fill)))}"`,
     ...(alphaOf(style.fill === undefined ? "#000000" : paintColor(style.fill)) < 1 ? [`fill-opacity="${alphaOf(paintColor(style.fill!))}"`] : []),
     ...(base.weight && base.weight !== 400 ? [`font-weight="${base.weight}"`] : []),
     ...(style.tracking ? [`letter-spacing="${num((style.tracking / 1000) * size)}"`] : []),
+    ...settings(style.features),
     `xml:space="preserve"`,
   ];
   const runSpan = (run: NonNullable<typeof layer.runs>[number], piece: string) => {
     const font = run.font || run.weight ? svgFont(run.font ?? style.font, run.weight ?? style.weight, ctx) : base;
+    const features = run.features && { ...style.features, ...run.features };
     const a = [
-      ...(run.font || font.family !== base.family ? [`font-family="${esc(font.family)}"`] : []),
+      ...(run.font || font.family !== base.family || (features && ctx.pdf) ? [`font-family="${esc(family(font.family, features ?? style.features))}"`] : []),
+      ...settings(features),
       ...(run.size ? [`font-size="${num(run.size * k)}"`] : []),
       ...((font.weight ?? 400) !== (base.weight ?? 400) ? [`font-weight="${font.weight ?? 400}"`] : []),
       ...(run.fill ? [`fill="${colorOf(run.fill)}"`] : []),
@@ -315,6 +324,9 @@ function svgFont(name: string, weight: number | undefined, ctx: Ctx): { family: 
   ctx.fonts.add(choice.font);
   return { family: choice.font.label, weight: choice.own ? weight : undefined };
 }
+
+/** The name a PDF knows a font by when it's set with these features, such as "Inter|liga0|tnum1". */
+const featureFont = (name: string, features: Record<string, boolean> = {}) => [name, ...Object.entries(features).map(([tag, on]) => `${tag}${on ? 1 : 0}`)].join("|");
 
 function fontFaces(ctx: Ctx): string {
   const faces = [...ctx.fonts].map(({ label, bytes }) => {

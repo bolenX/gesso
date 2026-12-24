@@ -32,6 +32,29 @@ export async function importAsset(request: ImportRequest, baseDir: string, confi
   if (!/^[a-z0-9][a-z0-9_-]*$/i.test(id)) throw new Error(`Asset id "${id}" should be short letters, digits, - or _, e.g. "hero-photo"`);
   if (!source && !data) throw new Error("asset_import needs a source (path or URL) or data (base64)");
 
+  const read = await readSource(request, baseDir, confined, uploadUrl);
+  let { bytes, uri } = read;
+
+  if (request.kind === "mask") {
+    // Saved as a grey mask, whatever the tool returned: a cut-out's transparency, or a black-and-white image's brightness.
+    bytes = await toMask(bytes);
+    uri = undefined;
+  }
+  const asset = await describe(bytes, request);
+  if (uri === undefined) {
+    // Downloaded or pasted: keep a copy in the Gesso folder.
+    const format = asset.kind === "font" || asset.kind === "lut" ? undefined : (await sharp(bytes).metadata()).format;
+    const ext = asset.kind === "lut" ? ".cube" : format ? `.${format === "jpeg" ? "jpg" : format}` : /^\.(ttf|otf|ttc|otc)$/.test(read.extension) ? read.extension : ".ttf";
+    const dir = join(baseDir, "assets");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, `${id}${ext}`), bytes);
+    uri = `assets/${id}${ext}`;
+  }
+  return { uri, ...asset };
+}
+
+/** The bytes a tool is pointed at, and where they stay when they're a file here. */
+export async function readSource({ source, data }: { source?: string; data?: string }, baseDir: string, confined = false, uploadUrl?: string): Promise<{ bytes: Uint8Array; uri: string | undefined; extension: string }> {
   let bytes: Uint8Array;
   let uri: string | undefined;
   let extension = "";
@@ -56,23 +79,7 @@ export async function importAsset(request: ImportRequest, baseDir: string, confi
     bytes = await readFile(path);
     uri = fontUri(path, baseDir);
   }
-
-  if (request.kind === "mask") {
-    // Saved as a grey mask, whatever the tool returned: a cut-out's transparency, or a black-and-white image's brightness.
-    bytes = await toMask(bytes);
-    uri = undefined;
-  }
-  const asset = await describe(bytes, request);
-  if (uri === undefined) {
-    // Downloaded or pasted: keep a copy in the Gesso folder.
-    const format = asset.kind === "font" || asset.kind === "lut" ? undefined : (await sharp(bytes).metadata()).format;
-    const ext = asset.kind === "lut" ? ".cube" : format ? `.${format === "jpeg" ? "jpg" : format}` : /^\.(ttf|otf|ttc|otc)$/.test(extension) ? extension : ".ttf";
-    const dir = join(baseDir, "assets");
-    await mkdir(dir, { recursive: true });
-    await writeFile(join(dir, `${id}${ext}`), bytes);
-    uri = `assets/${id}${ext}`;
-  }
-  return { uri, ...asset };
+  return { bytes, uri, extension };
 }
 
 /** A grey PNG, white where selected: the alpha of a cut-out, or the luminance of an opaque mask. */

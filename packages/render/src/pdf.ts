@@ -3,6 +3,7 @@ import PDFDocument from "pdfkit";
 import SVGtoPDF from "svg-to-pdfkit";
 import { defaultAssetLoader, type AssetLoader } from "./assets.js";
 import { loadFonts } from "./docFonts.js";
+import { settleDoc } from "./render.js";
 import { writeSvg } from "./svg.js";
 
 // PDF export: each artboard becomes a page, drawn from its SVG so shapes and gradients stay
@@ -32,6 +33,8 @@ const SLUG = 24;
 export async function writePdf(doc: Doc, options: PdfOptions = {}): Promise<PdfResult> {
   const loader = options.loader ?? defaultAssetLoader();
   const warnings: string[] = [];
+  // Before the bleed stretches anything: these layers' own frames only say how big they are.
+  doc = await settleDoc(doc, { loader });
   const pdf = new PDFDocument({ autoFirstPage: false, compress: true, info: { Title: doc.id, Creator: "Gesso", Producer: "Gesso" } });
   const chunks: Buffer[] = [];
   pdf.on("data", (c: Buffer) => chunks.push(c));
@@ -68,7 +71,10 @@ export async function writePdf(doc: Doc, options: PdfOptions = {}): Promise<PdfR
       width: bw,
       height: bh,
       preserveAspectRatio: "none",
-      fontCallback: (family: string) => (families.has(family.replace(/^['"]|['"]$/g, "")) ? family.replace(/^['"]|['"]$/g, "") : "Helvetica"),
+      fontCallback: (family: string) => {
+        const [name = "", ...features] = family.replace(/^['"]|['"]$/g, "").split("|");
+        return !families.has(name) ? "Helvetica" : features.length ? withFeatures(pdf, name, features) : name;
+      },
       warningCallback: (m: string) => warnings.push(`${artboard.id}: ${m}`),
     });
     // Boxes, in PDF coordinates (origin bottom-left): the trim is what the printer cuts to.
@@ -84,6 +90,25 @@ export async function writePdf(doc: Doc, options: PdfOptions = {}): Promise<PdfR
   pdf.end();
   await done;
   return { bytes: new Uint8Array(Buffer.concat(chunks)), warnings };
+}
+
+type EmbeddedFont = { encode(text: string, features?: Record<string, boolean>): unknown; ref(): unknown };
+
+/** Registers a font set with OpenType features ("liga0", "tnum1") and gives its name. Both share one embedded font. */
+function withFeatures(pdf: PDFKit.PDFDocument, name: string, features: string[]): string {
+  const key = [name, ...features].join("|");
+  const fonts = (pdf as unknown as { _fontFamilies: Record<string, EmbeddedFont> })._fontFamilies;
+  if (!fonts[key]) {
+    const font = (pdf.font(name) as unknown as { _font: EmbeddedFont })._font;
+    const set = Object.fromEntries(features.map((f) => [f.slice(0, -1), f.endsWith("1")]));
+    fonts[key] = Object.assign(Object.create(font) as EmbeddedFont, {
+      // fontkit makes fractions around a fraction slash rather than when asked, and adds to the features it's given.
+      encode: (text: string) => font.encode(set.frac ? text.replace(/(?<=\d)\/(?=\d)/g, "\u2044") : text, { ...set }),
+      ref: () => font.ref(),
+      finalize: () => undefined,
+    });
+  }
+  return key;
 }
 
 /** Hairline crop marks at the four trim corners, starting just outside the bleed. */

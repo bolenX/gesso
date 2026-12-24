@@ -128,7 +128,7 @@ This is a known Cursor bug, not a Gesso one. Outside the Editor window, Cursor r
    }
    ```
 
-3. **Restart gesso.** In Cursor's MCP list, turn gesso off and on again, or quit Cursor (⌘Q) and reopen it. It should show 21 tools.
+3. **Restart gesso.** In Cursor's MCP list, turn gesso off and on again, or quit Cursor (⌘Q) and reopen it. It should show 22 tools.
 
 The paths depend on how you installed Node. Always use what the commands print; these are the usual ones:
 

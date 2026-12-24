@@ -1,32 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { Doc, docIssues, GENERATOR, matchFont, type Op, GESSO_URL, GESSO_VERSION, isConflict, normalizeDoc, outline, Patch, PRESETS, presetList, reflowArtboard, select, semanticErrors, xmpPacket } from "@gesso/core";
-import {
-  clippingMap,
-  cropRendered,
-  matteMap,
-  matteReport,
-  defaultAssetLoader,
-  difference,
-  encode,
-  measure,
-  missingFonts,
-  renderArtboard,
-  renderDoc,
-  sampleAt,
-  sharpnessMap,
-  sideBySide,
-  softProof,
-  systemFontDirs,
-  writePdf,
-  writeSvg,
-  zoomRendered,
-  type AssetLoader,
-  type ColorOptions,
-  type EncodeFormat,
-  type Region,
-  type Rendered,
-} from "@gesso/render";
+import { Anchor, Doc, docIssues, GENERATOR, layerIds, locate, matchFont, type Op, GESSO_URL, GESSO_VERSION, isConflict, normalizeDoc, outline, Patch, PRESETS, presetList, reflowArtboard, select, semanticErrors, xmpPacket } from "@gesso/core";
+import { type AssetLoader, clippingMap, type ColorOptions, cropRendered, defaultAssetLoader, difference, encode, type EncodeFormat, matteMap, matteReport, measure, missingFonts, type Region, renderArtboard, renderDoc, type Rendered, sampleAt, sharpnessMap, sideBySide, softProof, svgShapes, systemFontDirs, textFit, writePdf, writeSvg, zoomRendered } from "@gesso/render";
 import { importPsd, writePsd } from "@gesso/psd";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import sharp from "sharp";
@@ -38,7 +13,7 @@ import { z } from "zod";
 import { ICONS, TOOL_HINTS, TOOL_TITLES } from "./brand.js";
 import { DOC_FORMAT } from "./format.js";
 import { prepareJob } from "./gen.js";
-import { importAsset } from "./import.js";
+import { importAsset, readSource } from "./import.js";
 import { loadSkills } from "./skills.js";
 import { describeRecipes, instantiate } from "./recipes.js";
 import { preflight } from "./preflight.js";
@@ -71,6 +46,7 @@ export const TOOL_NAMES = [
   "skill_read",
   "skill_apply",
   "asset_import",
+  "svg_import",
   "canvas_history",
   "gen_prepare",
   "canvas_stamp",
@@ -347,7 +323,7 @@ export function createServer({
     "asset_import",
     {
       description:
-        "Add an image, font or colour lookup table (.cube LUT) to a document's assets from a path, a URL or base64 data. Reads the image size, or the font's family and PostScript name, and returns the entry. Downloads and pasted data are saved in the Gesso folder under assets/. Use the id in image layers (\"asset\"), filters (displacement maps, Match Color sources) and color-lookup adjustments (\"lut\"), or the family in text styles (\"font\").",
+        "Add an image, font or colour lookup table (.cube LUT) to a document's assets from a path, a URL or base64 data. Reads the image size, or the font's family and PostScript name, and returns the entry. Downloads and pasted data are saved in the Gesso folder under assets/. Use the id in image layers (\"asset\"), filters (displacement maps, Match Color sources) and color-lookup adjustments (\"lut\"), or the family in text styles (\"font\"). An SVG comes in as pixels: for an icon or logo that stays live shapes, use svg_import.",
       inputSchema: {
         doc: docId,
         id: z.string().describe('Asset ID to use in layers, e.g. "hero-photo"'),
@@ -370,6 +346,48 @@ export function createServer({
         if (isConflict(result)) return error("The document changed while importing; try again.");
         store.save(doc);
         return json({ revision: result.revision, id: request.id, asset });
+      }),
+  );
+
+  register(
+    "svg_import",
+    {
+      description:
+        "Add an SVG drawing, such as a line icon or a logo, as live shapes: its outlines, fills and strokes stay editable here and in Photoshop. One colour becomes one shape layer, several become a group. Reads paths, basic shapes, groups, transforms, <use>, styles and dashes, and reports anything it leaves out (text, images, masks, gradients beyond their first colour). For a photo or a very detailed drawing, use asset_import.",
+      inputSchema: {
+        doc: docId,
+        artboard: z.string().optional().describe("Needed when the document has several artboards"),
+        id: z.string().describe('Id for the new layer, e.g. "icon-clock"'),
+        name: z.string().optional(),
+        svg: z.string().optional().describe("The SVG's own text"),
+        source: z.string().optional().describe("Or a path (relative to the Gesso folder, or absolute) or http(s) URL"),
+        data: z.string().optional().describe("Or its base64 contents"),
+        frame: z
+          .object({ x: z.number().optional(), y: z.number().optional(), anchor: Anchor.optional(), margin: z.union([z.number(), z.tuple([z.number(), z.number()])]).optional(), w: z.number().positive().optional(), h: z.number().positive().optional() })
+          .strict()
+          .describe("Where it goes, in px: { x, y, w } or { anchor, margin, w }. The drawing is fitted inside and centred; leave out h (or w) to follow its proportions"),
+        color: z
+          .string()
+          .regex(/^#([0-9a-f]{6}|[0-9a-f]{8})$/i, "needs #RRGGBB")
+          .optional()
+          .describe("Draw all of it in this colour; left out, it keeps the file's colours, and black where the file leaves the colour open"),
+        strokeWidth: z.number().positive().optional().describe("Weight of every line in px as placed, so icons of different sizes match"),
+        into: z.string().optional().describe("Id of a group to put it in, on top; its frame is then relative to the group"),
+        above: z.string().optional().describe("Id of the layer to put it just above"),
+      },
+    },
+    async ({ doc, artboard, id, name, svg, source, data, frame, color, strokeWidth, into, above }) =>
+      guard(async () => {
+        if (!svg && !source && !data) return error("svg_import needs svg (the file's text), source (a path or URL) or data (base64)");
+        const history = store.history(doc);
+        const board = pickArtboard(history.head, artboard);
+        if (locate(history.head, id, board)) return error(`There's already a layer "${id}" on "${board}"; use another id, or remove it first with canvas_patch`);
+        const markup = svg ?? Buffer.from((await readSource({ ...(source ? { source } : {}), ...(data ? { data } : {}) }, baseDir, confined, uploadUrl)).bytes).toString("utf8");
+        const { x = 0, y = 0, anchor, margin, ...size } = frame;
+        const place = anchor ? { anchor, ...(margin === undefined ? {} : { margin }) } : { x, y };
+        const { layer, warnings } = await svgShapes(markup, { id, ...(name ? { name } : {}), frame: { ...place, ...(size.w ? { w: size.w } : {}), ...(size.h ? { h: size.h } : {}) }, color, strokeWidth });
+        const at = above ? { after: `${board} #${above}` } : { into: into ? `${board} #${into}` : `#${board}` };
+        return applyOps(doc, [{ op: "insert", ...at, layer } as Op], { layer: id, shapes: layer.type === "group" ? layer.children.length : 1, ...(warnings.length ? { leftOut: warnings } : {}) });
       }),
   );
 
@@ -849,16 +867,21 @@ export function createServer({
         preflight: z
           .boolean()
           .optional()
-          .describe("Also list layout problems: text and logos in a preset's safe-zone margins or off the artboard, type too small to read, images enlarged past their pixels, hidden or empty layers"),
+          .describe("Also list layout problems: text and logos in a preset's safe-zone margins or off the artboard, type too small to read, images enlarged past their pixels, hidden or empty layers, text that overflows, a word alone on a last line or split in two, and body text (role \"body\") sized differently from the other artboards"),
+        textFit: z
+          .boolean()
+          .optional()
+          .describe("Also report how each text layer really falls: the box around its letters (\"ink\"), every line with its words, ink and baseline, the size once shrunk to fit, and any overflow. Use it to place things beside text; to keep a layer beside a text as it changes, set the layer's \"after\" instead. With layers, only those"),
       },
     },
-    async ({ doc, artboard, region, layers, revision, samples, sampleSize, map, matte, preflight: wantPreflight }) =>
+    async ({ doc, artboard, region, layers, revision, samples, sampleSize, map, matte, preflight: wantPreflight, textFit: wantFit }) =>
       guard(async () => {
         if ((matte || map === "matte") && !layers?.length) return error("A matte check needs layers: the cut-out's layer id, measured alone on transparency.");
         const history = store.history(doc);
         let d = revision === undefined ? history.head : history.at(revision);
         const id = pickArtboard(d, artboard);
-        const issues = wantPreflight ? await preflight(d, id) : undefined;
+        const issues = wantPreflight ? await preflight(d, id, loader) : undefined;
+        const fit = wantFit ? await fitReport(d, id, layers) : undefined;
         checkSize(d, 1, id);
         if (layers?.length) d = only(d, id, new Set(layers));
         const full = await cachedRender(d, id, 1, layers?.length ? `only:${layers.join(",")}` : "");
@@ -871,6 +894,7 @@ export function createServer({
           ...(layers?.length ? { layers } : {}),
           ...measure(view),
           ...(samples?.length ? { samples: samples.map((p) => sampleAt(full, p, sampleSize)) } : {}),
+          ...(fit ?? {}),
           ...(issues ? { preflight: issues.length ? issues : "no problems found" } : {}),
           ...(matte ? { matte: matteReport(view) } : {}),
         };
@@ -888,6 +912,17 @@ export function createServer({
         return { content };
       }),
   );
+
+  /** How each text (or those among the given layers) falls, for canvas_inspect. */
+  const fitReport = async (d: Doc, artboard: string, layers: string[] | undefined) => {
+    const wanted = layers?.length ? new Set(layers.flatMap((id) => layerIds(select(d, `${artboard} #${id}`).map((m) => m.layer)))) : undefined;
+    const fits = (await textFit(d, artboard, { loader })).filter((f) => !wanted || wanted.has(f.layer));
+    const missing = await fontProblems({ ...d, artboards: d.artboards.filter((a) => a.id === artboard) }, false);
+    return {
+      textFit: fits.map(({ lines, ...f }) => ({ ...f, lineCount: lines.length, lines: lines.map(({ ended, splits, ...l }) => ({ ...l, ...(ended ? {} : { wrapped: true }), ...(splits ? { splitsWord: true } : {}) })) })),
+      ...(missing.length ? { missingFonts: { note: "These texts are measured in another font, so their numbers will change", fonts: missing } } : {}),
+    };
+  };
 
   /** Applies ops as one revision, saves, and answers with the result and outline (like canvas_patch). */
   const applyOps = (doc: string, ops: Op[], extra: Record<string, unknown> = {}) => {

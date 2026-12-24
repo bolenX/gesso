@@ -1,4 +1,5 @@
 import type { Artboard, Filter, Frame, Layer } from "./schema.js";
+import { scaleFrame, scalePath, scaleShape } from "./shapes.js";
 
 // Re-places a design on a new size. Layers keep whichever edge they sit against
 // (or stay centred), scale uniformly so nothing distorts, and anything that spans
@@ -29,14 +30,15 @@ function reflowLayer(layer: Layer, from: Size, to: Size, s: number): Layer {
   const before = boxOf(layer.frame, from);
   const frame = reflowFrame(layer.frame, from, to, s);
   const out = { ...layer, frame } as Layer;
-  scaleContent(out, s);
+  const after = boxOf(frame, to);
+  // How the box itself stretched, which outlines drawn inside it follow.
+  const stretch = (was: number | undefined, is: number | undefined) => (was && is ? is / was : s);
+  scaleContent(out, s, stretch(before?.w, after?.w), stretch(before?.h, after?.h));
   if (out.type === "group") {
     // Children are laid out inside the group's box, so reflow them against its old and new size.
-    const after = boxOf(frame, to);
     out.children = before && after ? reflowLayers(out.children, before, after, s) : out.children;
   }
-  if (out.type === "smart" && out.quad && before) {
-    const after = boxOf(frame, to)!;
+  if (out.type === "smart" && out.quad && before && after) {
     out.quad = out.quad.map(([x, y]) => [
       after.x + ((x - before.x) / (before.w || 1)) * after.w,
       after.y + ((y - before.y) / (before.h || 1)) * after.h,
@@ -81,8 +83,13 @@ function axis(start: number, length: number, from: number, to: number, s: number
   return [to / 2 + (start + length / 2 - from / 2) * s - size / 2, size];
 }
 
-/** Scales the pixel values inside a layer: type, strokes, corner radii, blur. */
-function scaleContent(layer: Layer, s: number): void {
+/** Scales the pixel values inside a layer: type, strokes, corner radii, blur. Outlines follow the box, by sx and sy. */
+function scaleContent(layer: Layer, s: number, sx: number, sy: number): void {
+  if (layer.type === "shape") layer.shape = scaleShape(layer.shape, s, sx, sy);
+  if (layer.mask?.kind === "vector") {
+    const { shape, frame, stroke } = layer.mask;
+    layer.mask = { ...layer.mask, shape: scaleShape(shape, s, sx, sy), ...(frame ? { frame: scaleFrame(frame, s, sx, sy) } : {}), ...(stroke ? { stroke: stroke * s } : {}) };
+  }
   if (s === 1) return;
   if (layer.filters) layer.filters = layer.filters.map((f) => scaleFilter(f, s));
   if (layer.effects) {
@@ -98,13 +105,17 @@ function scaleContent(layer: Layer, s: number): void {
   }
   if (layer.mask && "feather" in layer.mask && layer.mask.feather) layer.mask = { ...layer.mask, feather: layer.mask.feather * s };
   if (layer.type === "text") {
-    layer.style = { ...layer.style, size: round(layer.style.size * s), ...(layer.style.leading ? { leading: round(layer.style.leading * s) } : {}) };
-    if (layer.runs) layer.runs = layer.runs.map((r) => (r.size ? { ...r, size: round(r.size * s) } : r));
-    if (layer.box?.kind === "area" && layer.box.minSize) layer.box = { ...layer.box, minSize: round(layer.box.minSize * s) };
+    const { style, box } = layer;
+    const scaled = <T extends object, K extends keyof T>(from: T, ...keys: K[]) => Object.fromEntries(keys.flatMap((k) => (typeof from[k] === "number" ? [[k, round((from[k] as number) * s)]] : [])));
+    layer.style = { ...style, ...scaled(style, "size", "leading", "spaceBefore", "spaceAfter") };
+    if (layer.runs) layer.runs = layer.runs.map((r) => ({ ...r, ...scaled(r, "size", "leading") }));
+    if (box) layer.box = { ...box, ...scaled(box, "firstBaseline"), ...(box.kind === "area" ? scaled(box, "minSize") : {}) };
+    if (layer.path) layer.path = { ...layer.path, d: scalePath(layer.path.d, s, s), ...scaled(layer.path, "offset") };
   }
-  if (layer.type === "shape") {
-    if (layer.stroke) layer.stroke = { ...layer.stroke, width: layer.stroke.width * s };
-    if (layer.shape.kind === "rect" && layer.shape.radius) layer.shape = { ...layer.shape, radius: layer.shape.radius * s };
+  if (layer.after?.gap) layer.after = { ...layer.after, gap: round(layer.after.gap * s) };
+  if (layer.type === "shape" && layer.stroke) {
+    const { stroke } = layer;
+    layer.stroke = { ...stroke, width: stroke.width * s, ...(stroke.dash ? { dash: [stroke.dash[0] * s, stroke.dash[1] * s] } : {}) };
   }
 }
 

@@ -11,6 +11,7 @@ import type {
   Mask,
   Paint as GessoPaint,
   Refine,
+  Frame,
   Shape,
   SmartLayer,
   SmartObject,
@@ -18,7 +19,7 @@ import type {
   TextRun,
   DisplayRun,
 } from "@gesso/core";
-import { adjustmentAssets, AUTO_LEADING, displayRuns, gradientAngle, filterAssets, isComputedMask, paintColor } from "@gesso/core";
+import { adjustmentAssets, AUTO_LEADING, displayRuns, gradientAngle, filterAssets, isComputedMask, isPrimitive, paintColor, shapePath, strokeCap } from "@gesso/core";
 import { meshVertices } from "./mesh.js";
 import { DISSOLVE, setBlend } from "./blend.js";
 import { blendIfWeights, chokeMask, computeCalculations, computeMask, refineMask } from "./masks.js";
@@ -26,7 +27,7 @@ import { backdropKey, differenceKey, fillHoles, planesOf } from "./matting.js";
 import { seamMap } from "./retouch.js";
 import { boxPlane, gaussBlur, readRaster, writeRaster } from "./cpu.js";
 import { applyFilter, filterReach, type FilterKit } from "./filters.js";
-import type { CanvasKit, Canvas, Font, FontStyle, Image, ImageFilter, LineMetrics, Paint, Paragraph, Path, RuntimeEffect, Shader, Surface, Typeface, TypefaceFontProvider } from "canvaskit-wasm";
+import type { CanvasKit, Canvas, Font, FontStyle, GlyphRun, Image, ImageFilter, LineMetrics, Paint, Paragraph, Path, RuntimeEffect, Shader, Surface, Typeface, TypefaceFontProvider } from "canvaskit-wasm";
 import sharp from "sharp";
 import { applyAdjustment, parseCube, type Lut3D } from "./adjust.js";
 import { defaultAssetLoader, loadAsset, type AssetLoader } from "./assets.js";
@@ -34,6 +35,7 @@ import { fontFor, loadFonts, type FontChoice, type LoadedFont } from "./docFonts
 import { loadCanvasKit } from "./canvaskit.js";
 import { letterHeight } from "./letterHeight.js";
 import { resolveFrame, type Box } from "./layout.js";
+import { cubicPaths, pathData, wound, type Subpath } from "./paths.js";
 import { rectToQuad, type Point } from "./perspective.js";
 
 // The evaluator. Composites each group bottom up, following docs/spec-v0.1.md,
@@ -94,10 +96,10 @@ export type LayerPart = {
   /** The layer's own box before any distortion (quad or warp), in artboard pixels. */
   frame?: Box;
   /**
-   * For SVG path shapes: each subpath as cubic segments in artboard pixels, before rotation:
-   * [x0, y0, c1x, c1y, c2x, c2y, x1, y1, …], with `closed` per subpath.
+   * A shape's outline, except for plain rectangles and ellipses: each subpath as cubic segments in artboard
+   * pixels, before rotation: [x0, y0, c1x, c1y, c2x, c2y, x1, y1, …], with `closed` per subpath.
    */
-  paths?: Array<{ points: number[]; closed: boolean }>;
+  paths?: Subpath[];
   /** Rotation and flips from this layer and its groups, in artboard pixels. Absent when there are none. */
   matrix?: Affine;
   /** A compound shape's combined outline as SVG path data in artboard pixels. */
@@ -147,6 +149,94 @@ function drawnBaseline(para: Paragraph, line: number): number {
   return (shaped.length === metrics.length ? shaped[line]?.baseline : undefined) ?? metrics[line]!.baseline;
 }
 
+/** Line breaks as the paragraph needs them. A soft one (Shift+Return, U+2028) breaks the line but not the paragraph. */
+const hardBreaks = (text: string) => text.replaceAll("\u2028", "\n");
+
+/** The box around the letters on each line of a paragraph, from their outlines, and the line's baseline. */
+function inkOf(ck: CanvasKit, para: Paragraph): Array<{ baseline: number; ink: Box }> {
+  return para.getShapedLines().flatMap((line) => {
+    let ink: Box | undefined;
+    for (const run of line.runs) {
+      const boxes = glyphBoxes(ck, run);
+      run.glyphs.forEach((_, i) => {
+        const [l, t, r, b] = boxes[i]!;
+        if (r > l && b > t) ink = union(ink, { x: run.positions[i * 2]! + l, y: run.positions[i * 2 + 1]! + t, w: r - l, h: b - t });
+      });
+      run.typeface?.delete();
+    }
+    return ink ? [{ baseline: line.baseline, ink }] : [];
+  });
+}
+
+/** Each glyph's left, top, right and bottom, from its origin. */
+function glyphBoxes(ck: CanvasKit, run: GlyphRun): Array<[number, number, number, number]> {
+  // Skia gives these in whole pixels, of letters up to 256 px high but any width. So letters are measured large, and
+  // their sides once more with the letters stretched, as those are what other layers are placed against.
+  const size = 256;
+  const bounds = (stretch: number) => {
+    const font = new ck.Font(run.typeface, size);
+    font.setHinting(ck.FontHinting.None);
+    font.setEmbolden(run.fakeBold);
+    font.setScaleX(stretch);
+    if (run.fakeItalic) font.setSkewX(-0.25 * stretch);
+    const out = font.getGlyphBounds(run.glyphs);
+    font.delete();
+    return out;
+  };
+  const k = run.size / size;
+  const plain = bounds(1);
+  // Thickening isn't stretched along, so a thickened letter is measured once.
+  const stretch = run.fakeBold ? 1 : 32;
+  const wide = stretch === 1 ? plain : bounds(stretch);
+  return Array.from(run.glyphs, (_, i) => [(wide[i * 4]! * k) / stretch, plain[i * 4 + 1]! * k, (wide[i * 4 + 2]! * k) / stretch, plain[i * 4 + 3]! * k]);
+}
+
+function union(a: Box | undefined, b: Box | undefined): Box | undefined {
+  if (!a || !b) return a ?? b;
+  const [x, y] = [Math.min(a.x, b.x), Math.min(a.y, b.y)];
+  return { x, y, w: Math.max(a.x + a.w, b.x + b.w) - x, h: Math.max(a.y + a.h, b.y + b.h) - y };
+}
+
+/** The upright box around a box that's been turned. */
+function turned({ x, y, w, h }: Box, m: Affine): Box {
+  const points = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(([px, py]) => transformPoint(m, px!, py!));
+  const [xs, ys] = [points.map((p) => p[0]), points.map((p) => p[1])];
+  return { x: Math.min(...xs), y: Math.min(...ys), w: Math.max(...xs) - Math.min(...xs), h: Math.max(...ys) - Math.min(...ys) };
+}
+
+const round2 = (v: number) => Math.round(v * 100) / 100;
+const roundBox = (b: Box): Box => ({ x: round2(b.x), y: round2(b.y), w: round2(b.w), h: round2(b.h) });
+const hasAfter = (layers: Layer[]): boolean => layers.some((l) => l.after || (l.type === "group" && hasAfter(l.children)));
+
+/** Whether a line that ends here breaks a word in two. Scripts written without spaces break between any letters. */
+function splitsWord(text: string, end: number, next: number | undefined): boolean {
+  if (next === undefined || next !== end) return false;
+  const [before, after] = [text.slice(0, end).match(/[\p{L}\p{N}\p{M}]$/u)?.[0], text.slice(end).match(/^[\p{L}\p{N}\p{M}]/u)?.[0]];
+  return Boolean(before && after) && ![before!, after!].some((c) => /[\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Thai}\p{sc=Lao}\p{sc=Khmer}\p{sc=Myanmar}\u30fc]/u.test(c));
+}
+
+type MeasuredText = {
+  size: number;
+  box: Box;
+  ink: Box | undefined;
+  lines: Array<{ text: string; baseline: number; ended: boolean; splits: boolean; ink: Box | undefined }>;
+  /** How far the text runs past the bottom of its box, in px. */
+  over: number;
+};
+
+/** How a text layer's words really fall, in artboard pixels. */
+export type TextFit = {
+  layer: string;
+  /** The size it's drawn at, once shrunk to fit. */
+  size: number;
+  /** The box around the letters themselves; missing when there's nothing to see. */
+  ink: Box | undefined;
+  /** Top to bottom. `ended` lines stop at a line break or the end; the others ran out of room, and `splits` ones did so inside a word. */
+  lines: Array<{ text: string; ink: Box | undefined; baseline?: number; ended: boolean; splits?: boolean }>;
+  /** How far it runs past the bottom of its box. */
+  overflow?: number;
+};
+
 /** Text laid out in lines, with positions from the top left of where it's drawn. */
 type TextLayout = {
   /** The widest line. */
@@ -161,9 +251,13 @@ type TextLayout = {
   hang: number;
   lines: TextLine[];
   draw(c: Canvas, x: number, y: number): void;
+  /** The paragraphs drawn, and where: what `inkOf` measures. */
+  drawn: Drawn[];
   delete(): void;
 };
-export type TextLine = { start: number; end: number; left: number; baseline: number };
+type Drawn = { para: Paragraph; left: number; top: number };
+/** A line of text as laid out. `gap` is paragraph spacing added above it. */
+export type TextLine = { start: number; end: number; left: number; baseline: number; gap?: number };
 export type LayerParts = { width: number; height: number; parts: Map<string, LayerPart>; warnings: string[] };
 
 
@@ -184,6 +278,45 @@ export async function renderArtboard(doc: Doc, artboardId: string, options: Rend
   } finally {
     resources.dispose();
   }
+}
+
+/** Runs with a compositor for measuring text: it has the document's fonts, but only the images placed beside a text. */
+async function measuring<T>(doc: Doc, options: Pick<RenderOptions, "loader">, run: (compositor: Compositor) => T): Promise<T> {
+  const ck = await loadCanvasKit();
+  const beside = (layers: Layer[]): Layer[] => layers.flatMap((l) => (l.type === "group" ? beside(l.children) : l.type === "image" && l.after ? [{ ...l, mask: undefined, filters: undefined, effects: undefined }] : []));
+  const boards = [...doc.artboards, ...Object.values(doc.symbols ?? {})].map((a) => ({ layers: beside(a.layers) }) as Artboard);
+  const resources = await loadResources(ck, doc, boards, options.loader ?? defaultAssetLoader());
+  try {
+    const compositor = new Compositor(ck, resources, 1, doc.symbols ?? {});
+    try {
+      return run(compositor);
+    } finally {
+      compositor.release();
+    }
+  } finally {
+    resources.dispose();
+  }
+}
+
+/** How each text layer on an artboard falls: its lines, the box around its letters and any overflow. Text on a path is left out. */
+export async function textFit(doc: Doc, artboardId: string, options: Pick<RenderOptions, "loader"> = {}): Promise<TextFit[]> {
+  const artboard = doc.artboards.find((a) => a.id === artboardId);
+  if (!artboard) throw new Error(`No artboard "${artboardId}"`);
+  return measuring(doc, options, (compositor) => compositor.textFit(artboard));
+}
+
+/**
+ * The document with every layer placed `after` a text given the frame that puts it there, for code that reads
+ * frames itself. Renders and exports do this on their own.
+ */
+export async function settleDoc(doc: Doc, options: Pick<RenderOptions, "loader"> = {}): Promise<Doc> {
+  const symbols = Object.values(doc.symbols ?? {});
+  if (![...doc.artboards, ...symbols].some((a) => hasAfter(a.layers))) return doc;
+  return measuring(doc, options, (compositor) => ({
+    ...doc,
+    artboards: doc.artboards.map((a) => ({ ...a, layers: compositor.settle(a.layers, { x: 0, y: 0, w: a.frame.w, h: a.frame.h }) })),
+    ...(doc.symbols ? { symbols: Object.fromEntries(Object.entries(doc.symbols).map(([id, s]) => [id, { ...s, layers: compositor.settle(s.layers, { x: 0, y: 0, w: s.size[0], h: s.size[1] }) }])) } : {}),
+  }));
 }
 
 export async function renderDoc(doc: Doc, options: RenderOptions = {}): Promise<Rendered[]> {
@@ -441,13 +574,14 @@ class Compositor {
     this.width = Math.max(1, Math.round(artboard.frame.w * this.scale));
     this.height = Math.max(1, Math.round(artboard.frame.h * this.scale));
     const box = { x: 0, y: 0, w: artboard.frame.w, h: artboard.frame.h };
-    this.index(artboard.layers, box);
+    const layers = this.settle(artboard.layers, box);
+    this.index(layers, box);
 
     const target = this.surface();
     if (artboard.background) {
       this.drawScaled(target.getCanvas(), (c) => c.drawRect(this.ck.XYWHRect(0, 0, box.w, box.h), this.paint(artboard.background!, box)));
     }
-    this.composite(artboard.layers, box, target);
+    this.composite(layers, box, target);
     const pixels = this.readPixels(target);
     target.dispose();
     return { artboard: artboard.id, width: this.width, height: this.height, pixels, warnings: this.warnings, backdrops: this.backdrops, masks: this.masks };
@@ -480,13 +614,12 @@ class Compositor {
               : [[b.x, b.y], [b.x + b.w, b.y], [b.x + b.w, b.y + b.h], [b.x, b.y + b.h]];
           }
         }
-        if (layer.type === "shape" && layer.shape.kind === "path") part.paths = this.cubicPaths(layer.shape.d, part.box);
-        if (layer.type === "shape" && layer.shape.kind === "compound") {
-          // The combined outline, in artboard pixels: vector in SVG and PSD.
-          const combined = this.shapePath(layer.shape, part.box);
-          part.svgPath = combined.toSVGString();
-          combined.delete();
-          part.paths = this.cubicPaths(part.svgPath, { x: 0, y: 0, w: 0, h: 0 });
+        if (layer.type === "shape" && (!isPrimitive(layer.shape) || layer.stroke?.dash)) {
+          // The outline in artboard pixels, for vector output. Dashes start where the outline does, so a dashed shape gives its own too.
+          const path = layer.shape.kind === "compound" ? wound(this.ck, this.shapePath(layer.shape, part.box)).path : this.outline(layer.shape, part.box);
+          part.paths = cubicPaths(this.ck, path);
+          if (layer.shape.kind === "compound") part.svgPath = pathData(part.paths);
+          path.delete();
         }
         part.matrix = compose(inherited, layerTransform(layer, part.box));
         if (part.quad && part.matrix) part.quad = part.quad.map(([x, y]) => transformPoint(part.matrix, x, y));
@@ -508,7 +641,8 @@ class Compositor {
         if (layer.type === "group") visit(layer.children, part.box, part.matrix);
       }
     };
-    visit(artboard.layers, { x: 0, y: 0, w: artboard.frame.w, h: artboard.frame.h }, undefined);
+    const box = { x: 0, y: 0, w: artboard.frame.w, h: artboard.frame.h };
+    visit(this.settle(artboard.layers, box), box, undefined);
     return { width: this.width, height: this.height, parts, warnings: this.warnings };
   }
 
@@ -542,47 +676,6 @@ class Compositor {
     const carved = ck.MakeImage({ width: ow, height: oh, colorType: ck.ColorType.RGBA_8888, alphaType: ck.AlphaType.Premul, colorSpace: ck.ColorSpace.SRGB }, out, ow * 4)!;
     byImage.set(key, carved);
     return carved;
-  }
-
-  /** An SVG path as cubic Bézier subpaths placed in the box, for vector output. Arcs come through as conics and are converted. */
-  private cubicPaths(d: string, box: Box): Array<{ points: number[]; closed: boolean }> {
-    const path = this.ck.Path.MakeFromSVGString(d);
-    if (!path) return [];
-    path.offset(box.x, box.y);
-    const cmds = path.toCmds();
-    path.delete();
-    const out: Array<{ points: number[]; closed: boolean }> = [];
-    let current: { points: number[]; closed: boolean } | undefined;
-    let [x, y] = [0, 0];
-    const cubic = (c1x: number, c1y: number, c2x: number, c2y: number, ex: number, ey: number) => {
-      current!.points.push(c1x, c1y, c2x, c2y, ex, ey);
-      [x, y] = [ex, ey];
-    };
-    for (let i = 0; i < cmds.length; ) {
-      const verb = cmds[i++]!;
-      const n = (k: number) => cmds[i + k]!;
-      if (verb === this.ck.MOVE_VERB) {
-        current = { points: [n(0), n(1)], closed: false };
-        out.push(current);
-        [x, y] = [n(0), n(1)];
-        i += 2;
-      } else if (verb === this.ck.LINE_VERB) {
-        cubic(x, y, n(0), n(1), n(0), n(1));
-        i += 2;
-      } else if (verb === this.ck.QUAD_VERB || verb === this.ck.CONIC_VERB) {
-        // A quadratic is a conic with weight 1; k = 4w / (3(1 + w)) gives the cubic handles.
-        const w = verb === this.ck.CONIC_VERB ? n(4) : 1;
-        const k = (4 * w) / (3 * (1 + w));
-        cubic(x + (n(0) - x) * k, y + (n(1) - y) * k, n(2) + (n(0) - n(2)) * k, n(3) + (n(1) - n(3)) * k, n(2), n(3));
-        i += verb === this.ck.CONIC_VERB ? 5 : 4;
-      } else if (verb === this.ck.CUBIC_VERB) {
-        cubic(n(0), n(1), n(2), n(3), n(4), n(5));
-        i += 6;
-      } else if (verb === this.ck.CLOSE_VERB && current) {
-        current.closed = true;
-      }
-    }
-    return out.filter((p) => p.points.length > 2);
   }
 
   /** A layer's pixels and where they sit, cropped to what isn't transparent. */
@@ -1406,9 +1499,13 @@ class Compositor {
             const p = this.paint(layer.stroke.paint, box);
             p.setStyle(this.ck.PaintStyle.Stroke);
             p.setStrokeWidth(layer.stroke.width);
-            if (layer.stroke.cap) p.setStrokeCap({ butt: this.ck.StrokeCap.Butt, round: this.ck.StrokeCap.Round, square: this.ck.StrokeCap.Square }[layer.stroke.cap]);
+            const cap = strokeCap(layer);
+            if (cap) p.setStrokeCap({ butt: this.ck.StrokeCap.Butt, round: this.ck.StrokeCap.Round, square: this.ck.StrokeCap.Square }[cap]);
             if (layer.stroke.join) p.setStrokeJoin({ miter: this.ck.StrokeJoin.Miter, round: this.ck.StrokeJoin.Round, bevel: this.ck.StrokeJoin.Bevel }[layer.stroke.join]);
-            this.drawShape(c, layer.shape, box, p);
+            const dash = layer.stroke.dash && this.ck.PathEffect.MakeDash(layer.stroke.dash, 0);
+            if (dash) p.setPathEffect(dash);
+            this.drawShape(c, layer.shape, box, p, !!dash);
+            dash?.delete();
           }
         });
         return box;
@@ -1470,12 +1567,13 @@ class Compositor {
     this.width = Math.max(1, Math.round(symbol.size[0] * this.scale));
     this.height = Math.max(1, Math.round(symbol.size[1] * this.scale));
     const box = { x: 0, y: 0, w: symbol.size[0], h: symbol.size[1] };
-    this.index(symbol.layers, box);
+    const layers = this.settle(symbol.layers, box);
+    this.index(layers, box);
     const target = this.surface();
     if (symbol.background) {
       this.drawScaled(target.getCanvas(), (c) => c.drawRect(this.ck.XYWHRect(0, 0, box.w, box.h), this.paint(symbol.background!, box)));
     }
-    this.composite(symbol.layers, box, target);
+    this.composite(layers, box, target);
     const pixels = this.readPixels(target);
     target.dispose();
     return { artboard: symbol.id, width: this.width, height: this.height, pixels, warnings: this.warnings };
@@ -1510,8 +1608,8 @@ class Compositor {
     return box;
   }
 
-  private drawText(layer: TextLayer, parent: Box, canvas: Canvas): Box {
-    if (layer.path) return this.drawTextOnPath(layer, parent, canvas);
+  /** A text layer laid out where it goes: at the size that fits, with its lines and box in the parent's coordinates. */
+  private fitText(layer: TextLayer, parent: Box): { laid: TextLayout; size: number; box: Box; x: number; over: number } {
     const { style } = layer;
     const isArea = layer.box?.kind !== "point";
     const area = isArea ? resolveFrame(layer.frame, parent, {}) : undefined;
@@ -1531,19 +1629,128 @@ class Compositor {
     const box = isArea
       ? resolveFrame(layer.frame, parent, fixedHeight ? {} : { h: measured.h })
       : resolveFrame(layer.frame, parent, measured);
-    if (fixedHeight && laid.needs > box.h + 0.5) this.warnings.push(`text "${layer.id}" overflows its box`);
     // Point text hangs from its anchor: the left, middle or right of its box.
     const x = isArea ? box.x : box.x + (box.w - laid.layoutWidth) * laid.hang;
+    return { laid, size, box, x, over: fixedHeight && laid.needs > box.h + 0.5 ? laid.needs - box.h : 0 };
+  }
 
+  private drawText(layer: TextLayer, parent: Box, canvas: Canvas): Box {
+    if (layer.path) return this.drawTextOnPath(layer, parent, canvas);
+    const { laid, size, box, x, over } = this.fitText(layer, parent);
+    if (over) this.warnings.push(`text "${layer.id}" overflows its box`);
     this.drawScaled(canvas, (c) => laid.draw(c, x, box.y));
     this.textLines.set(layer.id, {
-      lines: laid.lines.map((l) => ({ start: l.start, end: l.end, left: x + l.left, baseline: box.y + l.baseline })),
+      lines: laid.lines.map((l) => ({ ...l, left: x + l.left, baseline: box.y + l.baseline })),
       firstAscent: this.firstAscent(layer, size, "H", laid.lines[0]),
       textBottom: box.y + laid.height,
     });
     laid.delete();
     this.fittedSizes.set(layer.id, size);
     return box;
+  }
+
+  /** What a text layer's letters really cover, line by line, before it's turned or flipped. */
+  private measureText(layer: TextLayer, parent: Box): MeasuredText {
+    const { laid, size, box, x, over } = this.fitText(layer, parent);
+    const text = (displayRuns(layer) ?? [{ text: layer.content }]).map((r) => r.text).join("");
+    const lines = laid.lines.map((l, i) => ({
+      text: text.slice(l.start, l.end),
+      baseline: box.y + l.baseline,
+      // Ended by a line break rather than by running out of room.
+      ended: i === laid.lines.length - 1 || /[\n\u2028]/.test(text.slice(l.end, laid.lines[i + 1]!.start)),
+      splits: splitsWord(text, l.end, laid.lines[i + 1]?.start),
+      ink: undefined as Box | undefined,
+    }));
+    for (const { para, left, top } of laid.drawn) {
+      for (const { baseline, ink } of inkOf(this.ck, para)) {
+        const y = box.y + top + baseline;
+        const line = lines.reduce((best, l) => (Math.abs(l.baseline - y) < Math.abs(best.baseline - y) ? l : best));
+        line.ink = union(line.ink, { ...ink, x: ink.x + x + left, y: ink.y + box.y + top });
+      }
+    }
+    laid.delete();
+    return { size, box, lines, ink: lines.reduce<Box | undefined>((all, l) => union(all, l.ink), undefined), over };
+  }
+
+  /** Every text layer's fit, with its groups' and its own turns and flips applied to the ink. */
+  textFit(artboard: Artboard): TextFit[] {
+    const out: TextFit[] = [];
+    const visit = (layers: Layer[], parent: Box, inherited: Affine | undefined) => {
+      for (const layer of layers) {
+        if (layer.type === "group") {
+          const box = resolveFrame(layer.frame, parent);
+          visit(layer.children, box, compose(inherited, layerTransform(layer, box)));
+        } else if (layer.type === "text" && !layer.path) {
+          const { size, box, lines, ink, over } = this.measureText(layer, parent);
+          const matrix = compose(inherited, layerTransform(layer, box));
+          const place = (b: Box | undefined) => b && roundBox(matrix ? turned(b, matrix) : b);
+          out.push({
+            layer: layer.id,
+            size,
+            ink: place(ink),
+            lines: lines.map((l) => ({ text: l.text, ink: place(l.ink), ...(matrix ? {} : { baseline: round2(l.baseline) }), ended: l.ended, ...(l.splits ? { splits: true } : {}) })),
+            ...(over ? { overflow: round2(over) } : {}),
+          });
+        }
+      }
+    };
+    const board = { x: 0, y: 0, w: artboard.frame.w, h: artboard.frame.h };
+    visit(this.settle(artboard.layers, board), board, undefined);
+    return out;
+  }
+
+  /** The layers with every `after` worked out: each such layer gets the frame that puts it beside its text. */
+  settle(layers: Layer[], box: Box): Layer[] {
+    if (!hasAfter(layers)) return layers;
+    const all = new Map<string, { layer: Layer; group: string | undefined }>();
+    const index = (list: Layer[], group: string | undefined) =>
+      list.forEach((layer) => {
+        all.set(layer.id, { layer, group });
+        if (layer.type === "group") index(layer.children, layer.id);
+      });
+    index(layers, undefined);
+    const frames = new Map<string, Frame>();
+    const parentOf = (id: string): Box => {
+      const group = all.get(id)!.group;
+      return group === undefined ? box : resolveFrame(frameOf(group), parentOf(group));
+    };
+    const frameOf = (id: string): Frame => {
+      const known = frames.get(id);
+      if (known) return known;
+      const { layer } = all.get(id)!;
+      frames.set(id, layer.frame); // for a layer that turns out to depend on itself
+      const target = layer.after && all.get(layer.after.layer)?.layer;
+      if (target?.type !== "text") return layer.frame;
+      const text = this.measureText({ ...target, frame: frameOf(target.id) }, parentOf(target.id));
+      const last = text.lines.filter((l) => l.ink).at(-1);
+      if (!last) return layer.frame;
+      const parent = parentOf(id);
+      const own = this.startOf(layer, parent);
+      const gap = layer.after!.gap ?? 0;
+      const dx = target.direction === "rtl" ? last.ink!.x - gap - (own.ink.x + own.ink.w) : last.ink!.x + last.ink!.w + gap - own.ink.x;
+      const frame = { x: own.box.x + dx - parent.x, y: own.box.y + last.baseline - own.baseline - parent.y, w: own.box.w, h: own.box.h };
+      frames.set(id, frame);
+      return frame;
+    };
+    const place = (list: Layer[]): Layer[] =>
+      list.map((layer) => {
+        const { after, ...rest } = layer;
+        const placed = (after ? { ...rest, frame: frameOf(layer.id) } : layer) as Layer;
+        return placed.type === "group" ? { ...placed, children: place(placed.children) } : placed;
+      });
+    return place(layers);
+  }
+
+  /** A layer's box, what of it shows, and the baseline it stands on: its first line's, or the bottom of its box. */
+  private startOf(layer: Layer, parent: Box): { box: Box; ink: Box; baseline: number } {
+    if (layer.type === "text" && !layer.path) {
+      const { box, ink, lines } = this.measureText(layer, parent);
+      if (ink) return { box, ink, baseline: lines[0]!.baseline };
+    }
+    const size = layer.type === "smart" ? this.symbols[layer.symbol]?.size : undefined;
+    const image = layer.type === "image" ? this.res.images.get(layer.asset) : undefined;
+    const box = resolveFrame(layer.frame, parent, size ? { aspect: size[0] / size[1] } : image ? { aspect: image.width() / image.height() } : {});
+    return { box, ink: box, baseline: box.y + box.h };
   }
 
   /**
@@ -1645,6 +1852,9 @@ class Compositor {
     const runs = displayRuns(layer);
     const first = layer.box?.firstBaseline ?? "half-leading";
     const placed = first !== "half-leading";
+    const k = size / style.size;
+    // Between paragraphs: what one leaves below itself and the next above.
+    const spacing = ((style.spaceBefore ?? 0) + (style.spaceAfter ?? 0)) * k;
     const align = style.align ?? "start";
     const hang = align === "center" ? 0.5 : (align === "end") !== (layer.direction === "rtl") ? 1 : 0;
     const para = this.paragraph(layer, size, runs, { leading: !placed });
@@ -1654,7 +1864,7 @@ class Compositor {
     const layoutWidth = width ?? (hang ? Math.ceil(natural) + 1 : 1e6);
     if (width === undefined && hang) para.layout(layoutWidth);
     const metrics = para.getLineMetrics();
-    if (!placed) {
+    if (!placed && !spacing) {
       return {
         width: natural,
         height: para.getHeight(),
@@ -1663,12 +1873,13 @@ class Compositor {
         hang,
         lines: metrics.map((m, i) => ({ start: m.startIndex, end: m.endExcludingWhitespaces, left: m.left, baseline: drawnBaseline(para, i) })),
         draw: (c, x, y) => c.drawParagraph(para, x, y),
+        drawn: [{ para, left: 0, top: 0 }],
         delete: () => para.delete(),
       };
     }
 
     const pieces: DisplayRun[] = runs ?? [{ text: layer.content }];
-    const k = size / style.size;
+    const text = pieces.map((run) => run.text).join("");
     const slice = (from: number, to: number) => {
       let at = 0;
       return pieces.flatMap((run) => {
@@ -1681,12 +1892,16 @@ class Compositor {
       const on = slice(line.startIndex, Math.max(line.endIncludingNewline, line.startIndex + 1));
       return Math.max(...(on.length ? on : pieces.slice(-1)).map((r) => r.leading ?? style.leading ?? (r.lineSize ?? r.size ?? style.size) * AUTO_LEADING)) * k;
     };
-    let baseline = typeof first === "number" ? first : this.firstAscent(layer, size, first === "ascent" ? "d" : "H", metrics[0] && { start: metrics[0].startIndex, end: metrics[0].endExcludingWhitespaces });
-    const lines = metrics.map((m, i) => {
-      if (i) baseline += leadingOf(m);
-      return { start: m.startIndex, end: m.endExcludingWhitespaces, left: m.left, baseline };
+    let baseline = first === "half-leading" ? drawnBaseline(para, 0) : typeof first === "number" ? first : this.firstAscent(layer, size, first === "ascent" ? "d" : "H", metrics[0] && { start: metrics[0].startIndex, end: metrics[0].endExcludingWhitespaces });
+    const lines = metrics.map((m, i): TextLine => {
+      // A new paragraph starts after a line break, but not after a soft one.
+      const gap = i && spacing && text.slice(metrics[i - 1]!.endExcludingWhitespaces, m.startIndex).includes("\n") ? spacing : 0;
+      if (i) baseline += (placed ? leadingOf(m) : drawnBaseline(para, i) - drawnBaseline(para, i - 1)) + gap;
+      return { start: m.startIndex, end: m.endExcludingWhitespaces, left: m.left, baseline, ...(gap ? { gap } : {}) };
     });
-    const drawn = metrics.flatMap((m, i) => {
+    const total = lines.reduce((sum, l) => sum + (l.gap ?? 0), 0);
+    const natively = para.getHeight() + total;
+    const drawn = metrics.flatMap((m, i): Drawn[] => {
       const on = slice(m.startIndex, m.endExcludingWhitespaces);
       if (!on.length) return [];
       const build = (wordSpacing = 0) => {
@@ -1701,18 +1916,19 @@ class Compositor {
         line.delete();
         line = build(spare / gaps);
       }
-      return [{ line, left: lines[i]!.left, top: lines[i]!.baseline - drawnBaseline(line, 0) }];
+      return [{ para: line, left: lines[i]!.left, top: lines[i]!.baseline - drawnBaseline(line, 0) }];
     });
     para.delete();
     return {
       width: natural,
-      height: baseline + (metrics.at(-1)?.descent ?? 0),
-      needs: baseline,
+      height: placed ? baseline + (metrics.at(-1)?.descent ?? 0) : natively,
+      needs: placed ? baseline : natively,
       layoutWidth,
       hang,
       lines,
-      draw: (c, x, y) => drawn.forEach((d) => c.drawParagraph(d.line, x + d.left, y + d.top)),
-      delete: () => drawn.forEach((d) => d.line.delete()),
+      draw: (c, x, y) => drawn.forEach((d) => c.drawParagraph(d.para, x + d.left, y + d.top)),
+      drawn,
+      delete: () => drawn.forEach((d) => d.para.delete()),
     };
   }
 
@@ -1742,6 +1958,14 @@ class Compositor {
     }
     const fill = style.fill === undefined ? "#000000" : paintColor(style.fill);
     const spacing = options.wordSpacing ? { wordSpacing: options.wordSpacing } : {};
+    const features = (own?: Record<string, boolean>) => {
+      const all = { ...style.features, ...own };
+      return Object.keys(all).length ? { fontFeatures: Object.entries(all).map(([name, on]) => ({ name, value: on ? 1 : 0 })) } : {};
+    };
+    if (style.features?.liga && (style.tracking || runs?.some((r) => r.tracking))) {
+      const warning = `text "${layer.id}": letters with tracking are drawn without their ligatures; set tracking to 0 to join them`;
+      if (!this.warnings.includes(warning)) this.warnings.push(warning);
+    }
     const height = (leading: number | undefined, fontSize: number) => (options.leading && leading ? { heightMultiplier: leading / fontSize, halfLeading: true } : {});
     const paraStyle = new ck.ParagraphStyle({
       textAlign: options.single ? ck.TextAlign.Left : align[style.align ?? "start"],
@@ -1753,6 +1977,7 @@ class Compositor {
         letterSpacing: ((style.tracking ?? 0) / 1000) * size,
         ...height(style.leading, size),
         ...spacing,
+        ...features(),
       },
     });
     const builder = ck.ParagraphBuilder.MakeFromFontProvider(paraStyle, this.res.fonts);
@@ -1770,32 +1995,43 @@ class Compositor {
             letterSpacing: ((run.tracking ?? style.tracking ?? 0) / 1000) * runSize,
             ...height(leading && leading * k, runSize),
             ...spacing,
+            ...features(run.features),
           }),
         );
-        builder.addText(run.text);
+        builder.addText(hardBreaks(run.text));
         builder.pop();
       }
     } else {
-      builder.addText(layer.content);
+      builder.addText(hardBreaks(layer.content));
     }
     const para = builder.build();
     builder.delete();
     return para;
   }
 
-  private drawShape(c: Canvas, shape: Shape, box: Box, paint: Paint): void {
+  /** `outline` draws a rectangle or ellipse along its path too, from the point where the vector exports start it. */
+  private drawShape(c: Canvas, shape: Shape, box: Box, paint: Paint, outline = false): void {
     const rect = this.ck.XYWHRect(box.x, box.y, box.w, box.h);
-    if (shape.kind === "rect") {
-      if (shape.radius) c.drawRRect(this.ck.RRectXY(rect, shape.radius, shape.radius), paint);
-      else c.drawRect(rect, paint);
-    } else if (shape.kind === "ellipse") {
-      c.drawOval(rect, paint);
-    } else {
-      const path = this.shapePath(shape, box);
+    if (outline || !isPrimitive(shape)) {
+      const path = outline && shape.kind !== "compound" ? this.outline(shape, box) : this.shapePath(shape, box);
       c.drawPath(path, paint);
       path.delete();
+    } else if (shape.kind === "rect") {
+      if (shape.radius) c.drawRRect(this.ck.RRectXY(rect, shape.radius, shape.radius), paint);
+      else c.drawRect(rect, paint);
+    } else {
+      c.drawOval(rect, paint);
     }
     paint.delete();
+  }
+
+  /** A single shape's own path data, placed in the box. */
+  private outline(shape: Exclude<Shape, { kind: "compound" }>, box: Box): Path {
+    const d = shapePath(shape, box.w, box.h);
+    const path = d ? this.ck.Path.MakeFromSVGString(d) : new this.ck.Path();
+    if (!path) throw new Error(`Invalid SVG path "${d}"`);
+    path.offset(box.x, box.y);
+    return path;
   }
 
   /** A shape as a path placed in the box; compound shapes are combined part by part. */
@@ -1817,20 +2053,12 @@ class Compositor {
       }
       return result ?? new ck.Path();
     }
+    if (!isPrimitive(shape)) return this.outline(shape, box);
     const path = new ck.Path();
     const rect = ck.XYWHRect(box.x, box.y, box.w, box.h);
-    if (shape.kind === "rect") {
-      if (shape.radius) path.addRRect(ck.RRectXY(rect, shape.radius, shape.radius));
-      else path.addRect(rect);
-    } else if (shape.kind === "ellipse") {
-      path.addOval(rect);
-    } else {
-      path.delete();
-      const parsed = ck.Path.MakeFromSVGString(shape.d);
-      if (!parsed) throw new Error(`Invalid SVG path "${shape.d}"`);
-      parsed.offset(box.x, box.y);
-      return parsed;
-    }
+    if (shape.kind === "ellipse") path.addOval(rect);
+    else if (shape.radius) path.addRRect(ck.RRectXY(rect, shape.radius, shape.radius));
+    else path.addRect(rect);
     return path;
   }
 

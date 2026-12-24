@@ -46,6 +46,7 @@ export const TOOL_TITLES: Record<string, string> = {
   skill_read: "Read skill",
   skill_apply: "Apply recipe",
   asset_import: "Import asset",
+  svg_import: "Import SVG shapes",
   canvas_history: "History",
   gen_prepare: "Prepare AI job",
   canvas_stamp: "Merge layers",
@@ -84,4 +85,5 @@ export const TOOL_HINTS: Record<string, { readOnlyHint: boolean; destructiveHint
   canvas_batch: CHANGES,
   // Downloads from the web when given a URL.
   asset_import: { ...CHANGES, openWorldHint: true },
+  svg_import: { ...CHANGES, openWorldHint: true },
 };

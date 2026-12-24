@@ -131,7 +131,11 @@ const HINTS: Record<string, string> = {
   frame: 'needs { "x", "y", "w", "h" } in pixels, or { "anchor": "top-left" | "center" | …, "margin"?, "w"?, "h"? }',
   fill: 'needs a colour like "#FF4F1A", { "kind": "linear-gradient", "angle", "stops": [{ "offset", "color" }] }, { "kind": "radial-gradient", "stops" } or { "kind": "mesh-gradient", "colors": [[row of colours], …], "points"? }',
   background: 'needs a colour like "#FFFFFF", or a gradient',
-  shape: 'needs { "kind": "rect", "radius"? }, { "kind": "ellipse" } or { "kind": "path", "d": "<svg path>" }',
+  shape:
+    'needs { "kind": "rect", "radius"?: 24 or [top-left, top-right, bottom-right, bottom-left] }, { "kind": "ellipse" }, { "kind": "path", "d": "<svg path>" }, { "kind": "arc", "start", "sweep", "thickness"?, "cap"? }, { "kind": "pie", "start", "sweep" }, { "kind": "grid", "columns", "rows", "gap"?, "from"?, "count"?, "radius"? } or { "kind": "compound", "parts" }',
+  dash: "needs [px drawn, px skipped], e.g. [12, 6]",
+  radius: "needs a number of px, or for a rectangle [top-left, top-right, bottom-right, bottom-left]",
+  after: 'needs { "layer": "<id of the text layer it follows>", "gap"?: px }',
   style: 'needs { "font": "<family of a font asset>", "size", "weight"?, "fill"?, "align"? }',
   size: "needs [width, height] in pixels, e.g. [200, 50]",
   quad: "needs four [x, y] corners: top-left, top-right, bottom-right, bottom-left",
