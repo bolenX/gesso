@@ -2,7 +2,7 @@ import { type Doc, type Layer, type TemplateSlot } from "@gesso/core";
 import type { AssetLoader, Box, TextFit } from "@gesso/render";
 import type { Issue } from "./preflight.js";
 import { place } from "./templateUse.js";
-import { find, intersect, measureBoard, shownBox, slotKind, slotLayers, type Measured } from "./templates.js";
+import { find, intersect, measureBoard, shownBox, slotKind, slotLayers, type Measured, partBox, partBoxes } from "./templates.js";
 
 // What preflight adds for a document made from a template: its locked places, its sizes, and text kept off the
 // photo's subjects. Subjects given by hand are checked in any document.
@@ -45,7 +45,7 @@ export async function placeIssues(doc: Doc, artboardId: string, loader: AssetLoa
       if (slot.size !== undefined && Math.abs(fit.size - slot.size) > 0.1) add(layer.id, "warning", `text is ${fit.size} px, and the template's "${name}" is ${slot.size} px. Shorten the words or ask the user before changing the size`);
       if (rules?.bodyMax !== undefined && (slot.role ?? layer.meta?.role) === "body" && fit.size > rules.bodyMax) add(layer.id, "warning", `body text is ${fit.size} px, over the template's largest, ${rules.bodyMax} px`);
     } else if (slot.locked && slot.frame) {
-      const now = layer.type === "group" ? placed.get(layer.id)!.box : photoBox(measured, layer);
+      const now = layer.type === "group" ? partBox(measured, layer.id) : photoBox(measured, layer);
       if (now && far(now, slot.frame)) add(layer.id, "error", `is at ${size(now)}. The template "${template}" locks "${name}" ${place(slot)}; put it back there`);
     }
     if (slotKind(slot, [layer]) === "photo" && slot.keepClear?.length) {
@@ -89,10 +89,6 @@ const overlaps = (a: Box, b: Box) => {
   const both = intersect(a, b);
   return !!both && both.w > 2 && both.h > 2;
 };
-
-/** What a chart covers: its parts, without the empty room in its frame. */
-const partBoxes = (group: Layer, { placed, fits }: Measured): Box[] =>
-  group.type !== "group" ? [] : group.children.flatMap((c) => (c.type === "group" ? partBoxes(c, { placed, fits } as Measured) : fits.has(c.id) ? fits.get(c.id)!.lines.flatMap((l) => (l.ink ? [l.ink] : [])) : [placed.get(c.id)!.box]));
 
 function touching(fit: TextFit, subjects: Subject[]): string[] {
   return subjects.flatMap((s) => {

@@ -324,6 +324,36 @@ describe.skipIf(missing)("templates", () => {
     expect(second!.slots).toEqual({});
   });
 
+  it("measures a chart group by what's in it when its frame is the whole card, as in a PSD", async () => {
+    const own = structuredClone(design) as Loose;
+    own.id = "grouped";
+    const group = { id: "ring", name: "Ring 72%", type: "group", frame: { x: 0, y: 0, w: 540, h: 675 }, children: [{ id: "arc", name: "arc", type: "shape", shape: { kind: "arc", start: 0, sweep: 260, thickness: 30 }, fill: "#99AABB", frame: { x: 150, y: 220, w: 240, h: 240 } }] };
+    own.artboards = [{ ...own.artboards[2], layers: [own.artboards[2].layers[0], group] }];
+    await ok("canvas_create", { doc: own });
+    const frame = { x: 150, y: 220, w: 240, h: 240 };
+    const { profile: p } = (await ok("template_save", { doc: "grouped" })).json();
+    expect(p.cards.icons.slots.chart).toMatchObject({ layer: "ring", frame });
+    // The user leaves the place out, and locks it.
+    p.cards.icons.slots.chart = { layer: "ring", locked: true };
+    expect((await ok("template_save", { doc: "grouped", profile: p })).json().profile.cards.icons.slots.chart).toMatchObject({ frame });
+    const r = (await ok("template_use", { template: "grouped", doc: "grouped-new", cards: [{ card: "icons", slots: { headline: "Kept", chart: { keep: true } } }, { card: "icons", slots: { headline: "Drawn", chart: { recipe: "bars", params: { values: [2, 1], labels: ["A", "B"] } } } }] })).json();
+    expect(r.preflight, JSON.stringify(r.preflight)).toBe("no problems found");
+    expect(layer(await saved("grouped-new"), "card-2", "chart").frame).toEqual(frame);
+  });
+
+  it("says when a photo gets a second shade", async () => {
+    const own = structuredClone(design) as Loose;
+    own.id = "shaded";
+    own.artboards = [own.artboards[0]];
+    own.artboards[0].layers.splice(1, 0, rect("shade", 0, 0, 540, 400, undefined, { fill: { kind: "linear-gradient", from: "top", stops: [{ offset: 0, color: "#000000B3" }, { offset: 1, color: "#00000000" }] } }));
+    await ok("canvas_create", { doc: own });
+    const { profile: p } = (await ok("template_save", { doc: "shaded" })).json();
+    await ok("template_save", { doc: "shaded", profile: p });
+    const use = async (gradient: boolean) => (await ok("template_use", { template: "shaded", doc: `shaded-${gradient}`, cards: [cover({ photo: { source: "wide.jpg", focus: [0.9, 0.5], gradient } })] })).json().warnings;
+    expect(await use(false)).toBeUndefined();
+    expect((await use(true)).join()).toMatch(/card-1: .*"shade".*already.*gradient/);
+  });
+
   it("judges text by its letters, not by the room in its box", async () => {
     const wide = (id: string, content: string) => ({ id, artboards: [{ id: "a", name: "A", frame: { x: 0, y: 0, w: 400, h: 300 }, layers: [text("t", content, 200, 20, 600, 80, 40, {}, { fill: "#000000" })] }], assets: design.assets });
     await ok("canvas_create", { doc: wide("roomy", "Fits") });

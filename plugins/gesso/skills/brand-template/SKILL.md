@@ -46,6 +46,7 @@ The user has a design they like, as a PSD, and wants new ones in the same style.
 
    - Break headline lines yourself with `\n`, as the template does.
    - `focus` is the point of the photo to keep in view.
+   - `gradient` adds a shade under the text. Leave it out when the card already has one.
    - `subjects` are fractions of the photo: 0,0 is its top left.
    - Charts come from the `infographics` skill: read it for their parameters.
 5. **Look at every card** with `canvas_render`, next to the template's own card.
