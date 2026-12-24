@@ -172,11 +172,15 @@ Agents work through a small MCP tool surface and edit with atomic, ID-addressed 
 | Tool | Purpose |
 | --- | --- |
 | `canvas_create` | New document from a spec or template; returns the outline |
+| `template_save` | A design as a template: suggests its slots, then keeps it with its fonts and profile |
+| `template_list`, `template_get` | The saved templates, and one's cards, slots and rules |
+| `template_use` | New document from a template's cards and their content |
 | `canvas_outline` | Compact tree of artboards and layers; the agent's default read |
 | `canvas_get` | Full JSON for specific selectors only |
 | `canvas_selection` | Read or set the current selection (`$selection`) |
 | `canvas_patch` | Apply atomic operations against a `baseRevision` |
 | `canvas_render` | Preview at a scale, optional region; annotated mode outlines layers with an ID legend |
+| `copy_check` | Live text against the approved copy, card by card |
 | `artboard_create` | New artboard from a preset or size; `duplicate` with reflow |
 | `canvas_export` | PNG per artboard, PSD, manifest |
 | `asset_import` | From URL or path; returns asset ID, size and an auto description |

@@ -1,0 +1,17 @@
+{
+ "description": "A dashed line at 20 sits at the right height, with its words beside the bars",
+ "doc": {
+  "id": "card",
+  "revision": 0,
+  "assets": {"sans": {"uri": "fixture:sans", "kind": "font", "family": "Example Sans"}},
+  "artboards": [{"id": "a", "name": "Card", "frame": {"x": 0, "y": 0, "w": 600, "h": 600}, "background": "#FFFFFF", "layers": []}]
+ },
+ "steps": [{"recipe": "bars", "params": {"artboard": "a", "x": 50, "y": 50, "w": 500, "h": 500, "values": [40, 10], "compare": 20, "compareLabel": "Average"}}],
+ "checks": [
+  {"what": "40 fills the height", "field": {"target": "#bars-bar-1", "path": "frame.h", "equals": 500}},
+  {"what": "20 is half way up", "field": {"target": "#bars-compare", "path": "frame.y", "equals": 250}},
+  {"what": "the line is a live, dashed stroke", "field": {"target": "#bars-compare", "path": "stroke.dash", "equals": [12, 10]}},
+  {"what": "its words are live", "field": {"target": "#bars-compare-label", "path": "content", "equals": "Average"}},
+  {"what": "nothing overflows, splits or is too small", "preflight": {"maxErrors": 0, "maxWarnings": 0}}
+ ]
+}

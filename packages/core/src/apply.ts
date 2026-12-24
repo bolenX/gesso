@@ -4,6 +4,7 @@ import { Layer as LayerSchema } from "./schema.js";
 import type { Op, Patch } from "./patch.js";
 import { select, type Match } from "./select.js";
 import { parseSelector } from "./selector.js";
+import { slotLock } from "./template.js";
 
 // Applies a patch atomically: every op applies to a copy of the document and
 // the copy is validated as a whole, or nothing changes. See docs/spec-v0.1.md,
@@ -62,11 +63,16 @@ function applyOp(doc: Doc, op: Op, selection: string[]): string[] {
     case "set": {
       const matches = resolve(doc, op.target, selection, op.many);
       if (FROZEN_PATHS.has(op.path)) throw new PatchError(`"${op.path}" cannot be changed`);
-      for (const { layer } of matches) {
+      for (const { artboard, layer } of matches) {
         if (layer.meta?.locked && op.path !== "meta.locked") {
           throw new PatchError(`layer "${layer.id}" is locked`);
         }
+        const lock = slotLock(doc, artboard, layer, op.path);
+        if (lock) throw new PatchError(lock);
+        const { slot, subjects } = layer.meta ?? {};
         setPath(layer as Record<string, unknown>, op.path, op.value);
+        // What the template needs to know about a layer outlasts a new meta; "meta.slot": null lets go of it.
+        if (op.path === "meta" && (slot || subjects)) layer.meta = { ...(slot ? { slot } : {}), ...(subjects ? { subjects } : {}), ...layer.meta };
       }
       return matches.map((m) => m.layer.id);
     }
@@ -139,6 +145,7 @@ function applyOp(doc: Doc, op: Op, selection: string[]): string[] {
       const rename = (l: Layer, top: boolean) => {
         l.id = top ? op.id : `${op.id}-${l.id}`;
         if (top) l.name = `${layer.name} copy`;
+        if (l.meta?.slot) delete l.meta.slot; // the slot stays with the original
         if (l.type === "group") l.children.forEach((c) => rename(c, false));
       };
       rename(copy, true);

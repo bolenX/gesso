@@ -6,7 +6,7 @@ import { DocHistory, isConflict, Patch, select, type Doc, type Layer, type Op } 
 import { cropRendered, defaultAssetLoader, measure, renderArtboard, sampleAt, type Rendered } from "@gesso/render";
 import { describe, expect, it } from "vitest";
 import { preflight } from "../src/preflight.js";
-import { instantiate } from "../src/recipes.js";
+import { buildOps } from "../src/recipes.js";
 import { loadSkills, skillsRoot } from "../src/skills.js";
 import { FIXTURES, H, W } from "./fixtures/photos.js";
 
@@ -72,6 +72,15 @@ function only(doc: Doc, ids: string[]): Doc {
   return { ...doc, artboards: doc.artboards.map((a) => ({ ...a, background: undefined, layers: hide(a.layers) })) } as Doc;
 }
 
+/** An example's own font ("fixture:sans"): whichever plain sans this computer has. */
+const SANS = [
+  "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+  "/usr/share/fonts/truetype/crosextra/Carlito-Regular.ttf",
+  "/System/Library/Fonts/Supplemental/Arial.ttf",
+  "C:\\Windows\\Fonts\\arial.ttf",
+].find((path) => existsSync(path));
+const needsFont = (example: Example) => Object.values(example.doc?.assets ?? {}).some((a) => a.uri === "fixture:sans");
+
 const examples: Array<{ skill: string; file: string; example: Example }> = [];
 for (const skill of skills) {
   const dir = join(skill.dir, "examples");
@@ -94,7 +103,7 @@ describe("skills", () => {
   });
 
   for (const { skill: skillName, file, example } of examples) {
-    it(`${skillName} / ${file}: ${example.description}`, { timeout: 120_000 }, async () => {
+    it.skipIf(needsFont(example) && !SANS)(`${skillName} / ${file}: ${example.description}`, { timeout: 120_000 }, async () => {
       const dir = await mkdtemp(join(tmpdir(), "gesso-skill-"));
       const loader = defaultAssetLoader(dir);
       const start = example.doc ? structuredClone(example.doc) : await fixtureDoc(example.layers ?? [], dir);
@@ -102,6 +111,10 @@ describe("skills", () => {
         // Inline documents name fixtures as their image assets' uri ("fixture:portrait").
         for (const asset of Object.values(start.assets)) {
           const name = asset.uri.replace(/^fixture:/, "");
+          if (asset.uri === "fixture:sans") {
+            asset.uri = SANS!;
+            continue;
+          }
           if (asset.uri.startsWith("fixture:")) {
             await writeFile(join(dir, `${name}.png`), await FIXTURES[name]!());
             asset.uri = `${name}.png`;
@@ -116,7 +129,7 @@ describe("skills", () => {
           const owner = skills.find((s) => s.name === (step.skill ?? skillName));
           const recipe = owner?.recipes?.recipes[step.recipe];
           if (!recipe) throw new Error(`No recipe "${step.recipe}" in ${step.skill ?? skillName}`);
-          ops = instantiate(recipe, step.params ?? {}, history.head);
+          ops = await buildOps(recipe, step.params ?? {}, history.head, { loader });
         }
         const result = history.apply(Patch.parse({ doc: start.id, baseRevision: history.head.revision, ops }), "test");
         if (isConflict(result)) throw new Error("conflict");

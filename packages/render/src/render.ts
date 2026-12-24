@@ -216,6 +216,8 @@ function splitsWord(text: string, end: number, next: number | undefined): boolea
 }
 
 type MeasuredText = {
+  /** The height of its first line's capitals. */
+  capital: number;
   size: number;
   box: Box;
   ink: Box | undefined;
@@ -235,6 +237,9 @@ export type TextFit = {
   lines: Array<{ text: string; ink: Box | undefined; baseline?: number; ended: boolean; splits?: boolean }>;
   /** How far it runs past the bottom of its box. */
   overflow?: number;
+  /** Its text box, and the top of its first line's capitals, whatever letters that line has; missing when it's turned or flipped. */
+  box?: Box;
+  capTop?: number;
 };
 
 /** Text laid out in lines, with positions from the top left of where it's drawn. */
@@ -1668,8 +1673,9 @@ class Compositor {
         line.ink = union(line.ink, { ...ink, x: ink.x + x + left, y: ink.y + box.y + top });
       }
     }
+    const capital = this.firstAscent(layer, size, "H", laid.lines[0]);
     laid.delete();
-    return { size, box, lines, ink: lines.reduce<Box | undefined>((all, l) => union(all, l.ink), undefined), over };
+    return { size, box, lines, capital, ink: lines.reduce<Box | undefined>((all, l) => union(all, l.ink), undefined), over };
   }
 
   /** Every text layer's fit, with its groups' and its own turns and flips applied to the ink. */
@@ -1681,7 +1687,7 @@ class Compositor {
           const box = resolveFrame(layer.frame, parent);
           visit(layer.children, box, compose(inherited, layerTransform(layer, box)));
         } else if (layer.type === "text" && !layer.path) {
-          const { size, box, lines, ink, over } = this.measureText(layer, parent);
+          const { size, box, lines, ink, over, capital } = this.measureText(layer, parent);
           const matrix = compose(inherited, layerTransform(layer, box));
           const place = (b: Box | undefined) => b && roundBox(matrix ? turned(b, matrix) : b);
           out.push({
@@ -1690,6 +1696,7 @@ class Compositor {
             ink: place(ink),
             lines: lines.map((l) => ({ text: l.text, ink: place(l.ink), ...(matrix ? {} : { baseline: round2(l.baseline) }), ended: l.ended, ...(l.splits ? { splits: true } : {}) })),
             ...(over ? { overflow: round2(over) } : {}),
+            ...(matrix || !lines[0] ? {} : { box: roundBox(box), capTop: round2(lines[0].baseline - capital) }),
           });
         }
       }
@@ -1916,7 +1923,11 @@ class Compositor {
         line.delete();
         line = build(spare / gaps);
       }
-      return [{ para: line, left: lines[i]!.left, top: lines[i]!.baseline - drawnBaseline(line, 0) }];
+      // Skia puts half a letter's spacing on each side of it, and the line already counts the first half once.
+      // Photoshop puts all of it after the letter, so its lines start right at the edge.
+      const before = line.getLineMetrics()[0]?.left ?? 0;
+      if (placed && !hang) lines[i]!.left -= before;
+      return [{ para: line, left: lines[i]!.left - before, top: lines[i]!.baseline - drawnBaseline(line, 0) }];
     });
     para.delete();
     return {

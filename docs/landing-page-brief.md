@@ -2,6 +2,11 @@
 
 This brief is for the session that maintains the Gesso landing page. Use it as the source of truth when you update the site's copy.
 
+**Next release (not out yet, so don't put it on the site):** agents can work from a PSD template with Gesso's tools alone. When it ships, update:
+- **Features:** templates (save a PSD once, then make new designs from its cards), seven infographic charts as live shapes, a copy check against the approved text, and a health check on every PSD before it's delivered.
+- **Numbers:** 27 tools, 34 skills and 68 recipes.
+- **Claims to avoid:** don't say the health check proves that Photoshop will open a file. It finds the faults Gesso can see.
+
 **0.15.0 update:** Gesso has a film poster skill (32 skills, 61 recipes), and the hosted server removes exported PSDs after 24 hours. Update:
 - **Features:** add film posters to the design list: one-sheets, teasers and key art, with blockbuster and thriller grades, atmosphere and metal titles.
 - **Numbers:** 32 skills and 61 recipes.

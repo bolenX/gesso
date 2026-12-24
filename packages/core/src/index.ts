@@ -12,4 +12,6 @@ export { docIssues, layerIssues, LAYER_TYPES, normalizeDoc, normalizeLayer } fro
 export { withBleed } from "./print.js";
 export { closestFonts, fontsUsed, matchFont, resolveFont, type FontMatch, type FontNames, type FontUse } from "./fonts.js";
 export { isPrimitive, scalePath, shapePath, strokeCap } from "./shapes.js";
+export { checkCopy, type ApprovedCopy, type CardCopy, type CopyChange, type CopyException, type CopyOptions, type CopyReport } from "./copy.js";
+export { slotLock, slotOf } from "./template.js";
 export { AUTO_LEADING, displayRuns, SMALL_CAPS, type DisplayRun } from "./text.js";

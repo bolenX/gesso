@@ -154,6 +154,8 @@ async function convertLayer(layer: PsdLayer, origin: Box, ctx: Ctx): Promise<Lay
   if (layer.protected?.position || layer.protected?.composite) base.meta = { locked: true };
   const effects = layer.effects ? convertEffects(layer, ctx) : [];
   if (effects.length) base.effects = effects;
+  const mask = layer.mask?.imageData ? await convertMask(layer, id, bounds, origin, ctx) : undefined;
+  if (mask) base.mask = mask;
 
   if (layer.children) {
     const isolation = layer.blendMode === "pass through" ? {} : { isolation: "isolate" };
@@ -169,9 +171,6 @@ async function convertLayer(layer: PsdLayer, origin: Box, ctx: Ctx): Promise<Lay
     }
     return { ...base, type: "adjustment", adjustment, frame: { x: 0, y: 0, w: origin.w, h: origin.h } } as Layer;
   }
-
-  const mask = layer.mask?.imageData ? await convertMask(layer, id, bounds, origin, ctx) : undefined;
-  if (mask) base.mask = mask;
 
   if (layer.text) return convertText(layer, base, origin, ctx);
 
@@ -644,10 +643,13 @@ function convertEffects(layer: PsdLayer, ctx: Ctx): Effect[] {
   return out;
 }
 
-/** Photoshop layer masks have their own bounds and a colour outside them; Gesso masks cover the layer's box. */
+/**
+ * Photoshop layer masks have their own bounds and a colour outside them; Gesso masks cover the layer's box, which for
+ * groups and adjustments is the artboard. Photoshop gives every new adjustment an all-white mask, which hides nothing.
+ */
 async function convertMask(layer: PsdLayer, id: string, bounds: Box, origin: Box, ctx: Ctx) {
   const m = layer.mask!;
-  const box = bounds.w > 0 && bounds.h > 0 ? bounds : { x: 0, y: 0, w: origin.w, h: origin.h };
+  const box = bounds.w > 0 && bounds.h > 0 && !layer.adjustment && !layer.children ? bounds : { x: 0, y: 0, w: origin.w, h: origin.h };
   const fill = m.defaultColor ?? 0;
   const canvas = Buffer.alloc(Math.round(box.w) * Math.round(box.h), fill);
   const data = m.imageData!;
@@ -662,6 +664,7 @@ async function convertMask(layer: PsdLayer, id: string, bounds: Box, origin: Box
       canvas[ty * Math.round(box.w) + tx] = data.data[(y * data.width + x) * 4]!;
     }
   }
+  if (canvas.every((v) => v === 255)) return undefined;
   const assetId = `${ctx.options.idPrefix ?? ""}${id}-mask`;
   const png = await sharp(canvas, { raw: { width: Math.round(box.w), height: Math.round(box.h), channels: 1 } }).png().toBuffer();
   await writeFile(join(ctx.options.assetDir, `${assetId}.png`), png);

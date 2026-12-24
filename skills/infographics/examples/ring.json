@@ -1,0 +1,17 @@
+{
+ "description": "67% as a ring: the band covers 67% of the circle, tip to tip, with the number in the middle",
+ "doc": {
+  "id": "card",
+  "revision": 0,
+  "assets": {"sans": {"uri": "fixture:sans", "kind": "font", "family": "Example Sans"}},
+  "artboards": [{"id": "a", "name": "Card", "frame": {"x": 0, "y": 0, "w": 600, "h": 600}, "background": "#FFFFFF", "layers": []}]
+ },
+ "steps": [{"recipe": "ring", "params": {"artboard": "a", "x": 50, "y": 50, "w": 500, "h": 500, "percent": 67, "number": "67%", "label": "of people agree"}}],
+ "checks": [
+  {"what": "the group says what it shows", "field": {"target": "#ring", "path": "name", "equals": "Ring 67%"}},
+  {"what": "the track is a full circle", "field": {"target": "#ring-track", "path": "shape.sweep", "equals": 360}},
+  {"what": "the number is live text", "field": {"target": "#ring-number", "path": "content", "equals": "67%"}},
+  {"what": "the label is live text", "field": {"target": "#ring-label", "path": "content", "equals": "of people agree"}},
+  {"what": "nothing overflows, splits or is too small", "preflight": {"maxErrors": 0, "maxWarnings": 0}}
+ ]
+}

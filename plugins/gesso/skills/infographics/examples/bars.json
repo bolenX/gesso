@@ -1,0 +1,36 @@
+{
+ "description": "26 is twice as tall as 13, both stand on one baseline, and 0 has no bar",
+ "doc": {
+  "id": "card",
+  "revision": 0,
+  "assets": {"sans": {"uri": "fixture:sans", "kind": "font", "family": "Example Sans"}},
+  "artboards": [{"id": "a", "name": "Card", "frame": {"x": 0, "y": 0, "w": 600, "h": 600}, "background": "#FFFFFF", "layers": []}]
+ },
+ "steps": [
+  {
+   "recipe": "bars",
+   "params": {
+    "artboard": "a",
+    "x": 50,
+    "y": 50,
+    "w": 500,
+    "h": 500,
+    "values": [26, 13, 0],
+    "numbers": ["26%", "13%", "0%"],
+    "labels": ["Now", "Then", "Before"],
+    "numberSize": 40,
+    "numbersInside": true,
+    "labelSize": 25,
+    "gap": 18.75
+   }
+  }
+ ],
+ "checks": [
+  {"what": "26 fills the height", "field": {"target": "#bars-bar-1", "path": "frame.h", "equals": 450}},
+  {"what": "13 is half of it", "field": {"target": "#bars-bar-2", "path": "frame.h", "equals": 225}},
+  {"what": "and stands on the same baseline", "field": {"target": "#bars-bar-2", "path": "frame.y", "equals": 225}},
+  {"what": "0 has no bar", "count": {"selector": "#bars-bar-3", "equals": 0}},
+  {"what": "its number is still there", "field": {"target": "#bars-number-3", "path": "content", "equals": "0%"}},
+  {"what": "nothing overflows, splits or is too small", "preflight": {"maxErrors": 0, "maxWarnings": 0}}
+ ]
+}

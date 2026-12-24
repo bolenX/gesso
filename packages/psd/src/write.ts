@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { adjustmentAssets, displayRuns, FONT_FEATURES, gradientAngle, isPrimitive, strokeCap, xmpPacket, type AdjustmentLayer, type Artboard, type BlendMode, paintColor, type Doc, type Effect, type Layer, type Paint, type Shape, type TextLayer, type TextRun } from "@gesso/core";
-import { compose, defaultAssetLoader, fontFor, loadFonts, postscriptName, renderArtboard, renderLayerParts, settleDoc, transformPoint, type Affine, type AssetLoader, type Box, type Backdrop, type LayerPart, type LoadedFont, type Rendered } from "@gesso/render";
+import { compose, defaultAssetLoader, fontFor, loadFonts, postscriptName, renderArtboard, renderLayerParts, resolveFrame, settleDoc, transformPoint, type Affine, type AssetLoader, type Box, type Backdrop, type LayerPart, type LoadedFont, type Rendered } from "@gesso/render";
 import {
   writePsdUint8Array,
   type AdjustmentLayer as PsdAdjustment,
@@ -22,7 +22,8 @@ import { toBezierMesh } from "./warp.js";
 // rendered pixels, so the file looks right before Photoshop re-renders text.
 // Smart layers become embedded smart objects: each symbol is written as its own
 // PSD inside the file and placed with its corner pin, so double-clicking it in
-// Photoshop opens the symbol with its live layers. Image layers whose filters all
+// Photoshop opens the symbol with its live layers; a symbol that only holds a photo
+// embeds the photo's own file instead. Image layers whose filters all
 // exist in Photoshop become smart objects with live smart filters; distorted (quad)
 // layers become smart objects pinned by their corners, and warped layers smart
 // objects with a custom warp, so text and shapes inside stay editable. Filters
@@ -39,6 +40,8 @@ export type PsdResult = {
   warnings: string[];
   /** Each artboard flattened, as rendered for the PSD's composite; reuse them instead of rendering again. */
   flats: Rendered[];
+  /** Why an artboard's live layers can look different from Gesso's own render, by artboard: what Photoshop has no way to say. */
+  known: Record<string, string[]>;
 };
 
 export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdResult> {
@@ -63,9 +66,18 @@ export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdR
 
   // Each placed symbol is written once as an embedded PSD.
   const linkedFiles: LinkedFile[] = [];
-  const symbolFiles = new Map<string, string>();
+  const symbolFiles: Ctx["symbolFiles"] = new Map();
+  /** What will look different inside smart objects, wherever they're placed. */
+  const nested: string[] = [];
   for (const symbolId of placedSymbols(doc)) {
     const symbol = doc.symbols![symbolId]!;
+    const photo = await photoFile(symbol, doc, options.loader ?? defaultAssetLoader());
+    if (photo) {
+      const id = guid(`symbol:${symbol.id}`);
+      symbolFiles.set(symbol.id, { id, density: photo.density });
+      linkedFiles.push({ id, name: `${symbol.name.replace(/\.(jpe?g|png)$/i, "")}.${photo.ext}`, type: photo.type, creator: "\0\0\0\0", data: photo.data });
+      continue;
+    }
     const inner: Doc = {
       id: symbol.id,
       revision: doc.revision,
@@ -83,12 +95,14 @@ export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdR
     };
     const result = await writePsd(inner, { ...options, artboards: false });
     warnings.push(...result.warnings.map((w) => `symbol "${symbol.id}": ${w}`));
+    nested.push(...Object.values(result.known).flat());
     const id = guid(`symbol:${symbol.id}`);
-    symbolFiles.set(symbol.id, id);
+    symbolFiles.set(symbol.id, { id });
     linkedFiles.push({ id, name: `${symbol.name}.psd`, type: "8BPS", creator: "8BIM", data: result.bytes });
   }
 
   const flats: Rendered[] = [];
+  const known: PsdResult["known"] = {};
   // Layers are written from a copy whose translucent colours are opaque, with the transparency in the fill opacity.
   const live = { ...doc, artboards: doc.artboards.map((a) => ({ ...a, layers: opaqueColours(a.layers, warnings) })) };
   for (const artboard of live.artboards) {
@@ -100,12 +114,14 @@ export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdR
 
     const { parts, width: artboardWidth, warnings: w } = await renderLayerParts(live, artboard.id, { ...(options.loader ? { loader: options.loader } : {}), ...(rendered.masks?.size ? { masks: rendered.masks } : {}) });
     warnings.push(...w.map((msg) => `${artboard.id}: ${msg}`));
-    const embedded = await embedLayers(live, artboard, parts, ox, oy, options, linkedFiles, warnings);
-    const ctx: Ctx = { doc: live, parts, ox, oy, width: artboardWidth, warnings, symbolFiles, artboard: artboard.id, luts, fonts, embedded };
+    const embedded = await embedLayers(live, artboard, parts, ox, oy, options, linkedFiles, warnings, nested);
+    const ctx: Ctx = { doc: live, parts, ox, oy, width: artboardWidth, warnings, symbolFiles, artboard: artboard.id, luts, fonts, embedded, known: [] };
 
     const ctxBackdrops = rendered.backdrops ?? new Map();
     ctx.backdrops = ctxBackdrops;
     const layers = artboard.layers.flatMap((layer) => withBackdrop(layer, ctx));
+    const different = [...ctx.known, ...nested];
+    if (different.length) known[artboard.id] = different;
     if (artboard.background) layers.unshift(backgroundLayer(artboard, ox, oy));
     if (!asArtboards) {
       children.push(...layers);
@@ -122,18 +138,21 @@ export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdR
     });
   }
 
+  // A file nothing here uses would be left-over data: a symbol only placed inside another, or one written as pixels.
+  const used = new Set(placedIds(children));
+  const files = linkedFiles.filter((f) => used.has(f.id));
   const psd: Psd = {
     width,
     height,
     imageData: { width, height, data: composite },
     ...(asArtboards ? { artboards: { count: doc.artboards.length } } : {}),
-    ...(linkedFiles.length ? { linkedFiles } : {}),
+    ...(files.length ? { linkedFiles: files } : {}),
     imageResources: { xmpMetadata: xmpPacket(doc.id, doc.revision) },
     children,
   };
   if (doc.unknown?.length) warnings.push("opaque PSD blocks are not written yet; they were dropped");
   const bytes = withIccProfile(writePsdUint8Array(psd, { invalidateTextLayers: true, noBackground: true }), await srgbProfile());
-  return { bytes, warnings, flats };
+  return { bytes, warnings, flats, known };
 }
 
 /**
@@ -207,7 +226,8 @@ type Ctx = {
   oy: number;
   width: number;
   warnings: string[];
-  symbolFiles: Map<string, string>;
+  /** The embedded file of each symbol, and the photo's pixels per inch when it's a photo's own file. */
+  symbolFiles: Map<string, { id: string; density?: number }>;
   artboard: string;
   /** Background blurs from the flattened render, baked into pixel layers. */
   backdrops?: Map<string, Backdrop>;
@@ -217,16 +237,18 @@ type Ctx = {
   fonts: LoadedFont[];
   /** Layers written as smart objects (live smart filters, or a corner pin), by layer id. */
   embedded: Map<string, Placed>;
+  /** What will look different in Photoshop, for PsdResult.known. */
+  known: string[];
 };
 
 type Placed = NonNullable<PsdLayer["placedLayer"]>;
 
 /**
  * Finds the layers that become smart objects in this artboard and writes each one's content as an embedded PSD:
- * image layers whose filters all have Photoshop smart filters, and layers distorted with a quad. The content is the
+ * layers whose filters all have Photoshop smart filters, and layers distorted with a quad. The content is the
  * layer undistorted and unfiltered at its own size; the outer layer keeps Gesso's pixels, opacity, blend, mask and effects.
  */
-async function embedLayers(doc: Doc, artboard: Artboard, parts: Map<string, LayerPart>, ox: number, oy: number, options: PsdOptions, linkedFiles: LinkedFile[], warnings: string[]) {
+async function embedLayers(doc: Doc, artboard: Artboard, parts: Map<string, LayerPart>, ox: number, oy: number, options: PsdOptions, linkedFiles: LinkedFile[], warnings: string[], nested: string[]) {
   const out = new Map<string, Placed>();
   const visit = async (layers: Layer[]) => {
     for (const layer of layers) {
@@ -237,19 +259,23 @@ async function embedLayers(doc: Doc, artboard: Artboard, parts: Map<string, Laye
       const part = parts.get(layer.id);
       if (!part || layer.type === "smart" || layer.type === "adjustment") continue;
       const plain = !layer.quad && !layer.warp && !layer.rotation && !layer.flip && !layer.skew;
-      const mapped = layer.type === "image" && plain && layer.filters?.length ? layer.filters.map((f) => toPsdFilter(f, psdBlend)) : undefined;
+      const mapped = plain && layer.filters?.length ? layer.filters.map((f) => toPsdFilter(f, psdBlend)) : undefined;
       const live = mapped?.every(Boolean) ? (mapped as PsdFilter[]) : undefined;
       if (mapped && !live) {
         const missing = layer.filters!.filter((_, i) => !mapped[i]).map((f) => f.kind);
-        warnings.push(`${artboard.id}: image "${layer.id}" has filters Photoshop can't keep live (${[...new Set(missing)].join(", ")}), so its filters are baked into its pixels`);
+        warnings.push(`${artboard.id}: ${layer.type} "${layer.id}" has filters Photoshop can't keep live (${[...new Set(missing)].join(", ")}), so ${layer.type === "image" ? "its filters are baked into its pixels" : "it's written as pixels"}`);
+      } else if (!mapped && layer.filters?.length && layer.type !== "image" && !layer.quad && !layer.warp) {
+        warnings.push(`${artboard.id}: ${layer.type} "${layer.id}" is turned and has filters, so it's written as pixels`);
       }
       const pinned = !!layer.quad && !layer.warp && part.quad?.length === 4;
       const warped = !!layer.warp && !layer.quad;
       if (layer.warp && layer.quad) warnings.push(`${artboard.id}: "${layer.id}" is both distorted and warped, so it's written as pixels`);
       if (!live && !pinned && !warped) continue;
       const box = part.frame ?? part.box;
-      const [w, h] = [Math.max(1, Math.round(box.w)), Math.max(1, Math.round(box.h))];
-      const inner: Record<string, unknown> = { ...layer, frame: { x: 0, y: 0, w, h } };
+      // Letters and strokes reach past their box, so a filtered one gets room around it; a pinned one is its box.
+      const room = !live ? 0 : layer.type === "text" ? Math.ceil(part.fontSize ?? layer.style.size) : layer.type === "shape" ? Math.ceil(layer.stroke?.width ?? 0) : 0;
+      const [w, h] = [Math.max(1, Math.round(box.w)) + room * 2, Math.max(1, Math.round(box.h)) + room * 2];
+      const inner: Record<string, unknown> = { ...layer, frame: { x: room, y: room, w: w - room * 2, h: h - room * 2 } };
       for (const key of ["quad", "warp", "opacity", "blend", "mask", "clip", "blendIf", "effects", "fillOpacity", "visible", "rotation", "flip", "skew"]) delete inner[key];
       if (live) delete inner.filters;
       const content: Doc = {
@@ -261,9 +287,11 @@ async function embedLayers(doc: Doc, artboard: Artboard, parts: Map<string, Laye
       };
       const result = await writePsd(content, { ...options, artboards: false });
       warnings.push(...result.warnings.map((w) => `${artboard.id}: inside "${layer.id}": ${w}`));
+      nested.push(...Object.values(result.known).flat());
       const id = guid(`embed:${doc.id}:${artboard.id}:${layer.id}`);
       linkedFiles.push({ id, name: `${layer.name}.psd`, type: "8BPS", creator: "8BIM", data: result.bytes });
-      const corners = pinned ? part.quad! : [[box.x, box.y], [box.x + w, box.y], [box.x + w, box.y + h], [box.x, box.y + h]];
+      const [left, top] = [box.x - room, box.y - room];
+      const corners = pinned ? part.quad! : [[left, top], [left + w, top], [left + w, top + h], [left, top + h]];
       const transform = corners.flatMap(([x, y]) => [x! + ox, y! + oy]);
       out.set(layer.id, {
         id,
@@ -273,27 +301,33 @@ async function embedLayers(doc: Doc, artboard: Artboard, parts: Map<string, Laye
         nonAffineTransform: transform,
         width: w,
         height: h,
-        ...(warped
-          ? {
-              warp: {
-                style: "custom",
-                value: 0,
-                perspective: 0,
-                perspectiveOther: 0,
-                rotate: "horizontal",
-                bounds: { top: { units: "Pixels", value: 0 }, left: { units: "Pixels", value: 0 }, bottom: { units: "Pixels", value: h }, right: { units: "Pixels", value: w } },
-                uOrder: 4,
-                vOrder: 4,
-                customEnvelopeWarp: { meshPoints: toBezierMesh(layer.warp!, w, h) },
-              },
-            }
-          : {}),
-        ...(live ? { filter: { enabled: true, validAtPosition: true, maskEnabled: false, maskLinked: false, maskExtendWithWhite: true, list: live } } : {}),
+        ...(warped ? { warp: customWarp(layer.warp!, w, h) } : {}),
+        ...(live ? { filter: smartFilters(live) } : {}),
       });
     }
   };
   await visit(artboard.layers);
   return out;
+}
+
+const placedIds = (layers: PsdLayer[]): string[] => layers.flatMap((l) => [...(l.placedLayer ? [l.placedLayer.id] : []), ...placedIds(l.children ?? [])]);
+
+const smartFilters = (list: PsdFilter[]): Placed["filter"] => ({ enabled: true, validAtPosition: true, maskEnabled: false, maskLinked: false, maskExtendWithWhite: true, list });
+
+/** A warp grid as Photoshop's custom warp, over content of this size. */
+function customWarp(warp: NonNullable<Layer["warp"]>, w: number, h: number): Placed["warp"] {
+  const px = (value: number) => ({ units: "Pixels" as const, value });
+  return {
+    style: "custom",
+    value: 0,
+    perspective: 0,
+    perspectiveOther: 0,
+    rotate: "horizontal",
+    bounds: { top: px(0), left: px(0), bottom: px(h), right: px(w) },
+    uOrder: 4,
+    vOrder: 4,
+    customEnvelopeWarp: { meshPoints: toBezierMesh(warp, w, h) },
+  };
 }
 
 let srgb: Promise<Buffer> | undefined;
@@ -405,7 +439,8 @@ function toPsdLayer(layer: Layer, ctx: Ctx): PsdLayer {
   switch (layer.type) {
     case "group":
       out.opened = true;
-      if (layer.quad || layer.warp) ctx.warnings.push(`group "${layer.id}" is ${layer.warp ? "warped" : "distorted"}; Photoshop gets its layers undistorted`);
+      if (layer.quad || layer.warp) differs(ctx, `group "${layer.id}" is ${layer.warp ? "warped" : "distorted"}; Photoshop gets its layers undistorted`);
+      if (layer.filters?.length) differs(ctx, `group "${layer.id}" has filters (${layer.filters.map((f) => f.kind).join(", ")}), which Photoshop has no way to put on a group; it gets the layers without them. canvas_stamp turns the group into one filtered image`);
       if ((layer.isolation ?? "pass-through") === "pass-through" && (layer.blend ?? "normal") === "normal") {
         out.blendMode = "pass through";
       }
@@ -435,15 +470,33 @@ function toPsdLayer(layer: Layer, ctx: Ctx): PsdLayer {
     case "smart": {
       Object.assign(out, pixelData(part, ctx));
       const [w, h] = ctx.doc.symbols![layer.symbol]!.size;
+      // Photoshop redraws a smart object from its content when it's updated, so what it can't redo has to be pixels.
+      const filters = layer.filters?.map((f) => toPsdFilter(f, psdBlend)) ?? [];
+      const turned = !!(layer.rotation || layer.flip || layer.skew);
+      const reason = !filters.every(Boolean)
+        ? `has filters Photoshop can't keep live (${[...new Set(layer.filters!.filter((_, i) => !filters[i]).map((f) => f.kind))].join(", ")})`
+        : turned && layer.filters?.some((f) => f.kind !== "gaussian-blur")
+          ? "is turned and has filters"
+          : layer.warp && (layer.quad || turned || filters.length)
+            ? "is warped and also turned, distorted or filtered"
+            : undefined;
+      if (reason) {
+        ctx.warnings.push(`smart "${layer.id}" ${reason}, so it's written as pixels`);
+        return out;
+      }
       const transform = part.quad!.flatMap(([x, y]) => [x + ctx.ox, y + ctx.oy]);
+      const { id, density } = ctx.symbolFiles.get(layer.symbol)!;
       out.placedLayer = {
-        id: ctx.symbolFiles.get(layer.symbol)!,
+        id,
         placed: guid(`placed:${ctx.artboard}:${layer.id}`),
         type: "raster",
         transform,
         nonAffineTransform: transform,
         width: w,
         height: h,
+        ...(density ? { resolution: { value: density, units: "Density" as const } } : {}),
+        ...(layer.warp ? { warp: customWarp(layer.warp, w, h) } : {}),
+        ...(filters.length ? { filter: smartFilters(filters as PsdFilter[]) } : {}),
       };
       return out;
     }
@@ -473,6 +526,29 @@ function placedSymbols(doc: Doc): string[] {
   };
   for (const artboard of doc.artboards) visit(artboard.layers);
   return [...found];
+}
+
+const PLAIN_IMAGE = new Set(["id", "name", "type", "asset", "fit", "focus", "frame", "meta", "visible", "locked", "alt"]);
+
+/**
+ * The photo's own file, when that's all a symbol holds: Photoshop embeds a placed photo that way, and it's a
+ * fraction of the size of its pixels as layers. Undefined when the file alone could look different: other layers,
+ * a crop or an effect, a turned photo, or colours in another space than sRGB.
+ */
+async function photoFile(symbol: NonNullable<Doc["symbols"]>[string], doc: Doc, loader: AssetLoader): Promise<{ data: Uint8Array; type: string; ext: string; density: number } | undefined> {
+  const [layer, ...others] = symbol.layers;
+  if (others.length || layer?.type !== "image" || layer.visible === false) return undefined;
+  if (Object.entries(layer).some(([key, value]) => value !== undefined && !PLAIN_IMAGE.has(key))) return undefined;
+  const { x, y, w, h } = resolveFrame(layer.frame, { x: 0, y: 0, w: symbol.size[0], h: symbol.size[1] });
+  const asset = doc.assets[layer.asset];
+  if (!asset || x || y || w !== symbol.size[0] || h !== symbol.size[1]) return undefined;
+  const data = await loader(asset);
+  const meta = await sharp(data).metadata().catch(() => undefined);
+  if (!meta || (meta.format !== "jpeg" && meta.format !== "png") || meta.width !== w || meta.height !== h) return undefined;
+  if ((meta.orientation ?? 1) !== 1 || meta.space !== "srgb" || meta.depth !== "uchar") return undefined;
+  if (meta.icc && !/s\0?R\0?G\0?B/.test(meta.icc.toString("latin1"))) return undefined;
+  if (symbol.background && meta.hasAlpha) return undefined;
+  return { data, density: meta.density ?? 72, ...(meta.format === "jpeg" ? { type: "JPEG", ext: "jpg" } : { type: "png ", ext: "png" }) };
 }
 
 /** Deterministic GUIDs, so the same document always writes the same file. */
@@ -520,20 +596,22 @@ function psdText(layer: TextLayer, part: LayerPart, ctx: Ctx): NonNullable<PsdLa
   const align = style.align ?? "start";
   const justification = { start: "left", center: "center", end: "right", justify: "justify-left" } as const;
   const area = layer.box?.kind !== "point";
-  if (layer.direction === "rtl") ctx.warnings.push(`text "${layer.id}": RTL paragraph direction is not written to PSD yet`);
+  if (layer.direction === "rtl") differs(ctx, `text "${layer.id}": RTL paragraph direction is not written to PSD yet`);
   const first = part.lines?.[0];
   const baseline = first ? first.baseline - part.box.y : size * 0.8;
   // Photoshop measures the first baseline from the top of the box itself, so the box goes where that lands on Gesso's.
   const top = area && first ? baseline - (part.firstAscent ?? 0) : 0;
   const height = Math.max(part.box.h - top, (part.textBottom ?? part.box.y) - part.box.y - top);
-  const anchor = align === "center" ? part.box.w / 2 : align === "end" ? part.box.w : 0;
+  // Gesso's own layout starts letter-spaced lines half a space in, which Photoshop doesn't.
+  const inset = align === "start" || align === "justify" ? (first?.left ?? part.box.x) - part.box.x : 0;
+  const anchor = align === "center" ? part.box.w / 2 : align === "end" ? part.box.w : inset;
   const { leading, runs } = psdLeading(layer, part, size / style.size);
   const paragraphs = psdSpacing(layer, size / style.size);
   byHand(layer, ctx);
   return {
     // A soft line break is Photoshop's Shift+Return.
     text: layer.content.replace(/\n/g, "\r").replaceAll("\u2028", "\u0003"),
-    transform: area ? textTransform(part, 0, top, ctx) : textTransform(part, anchor, baseline, ctx),
+    transform: area ? textTransform(part, inset, top, ctx) : textTransform(part, anchor, baseline, ctx),
     shapeType: area ? "box" : "point",
     ...(area ? { boxBounds: [0, 0, part.box.w, height] } : {}),
     style: {
@@ -810,7 +888,8 @@ function byHand(layer: TextLayer, ctx: Ctx): void {
   const all = { ...layer.style.features };
   for (const run of layer.runs ?? []) for (const [tag, on] of Object.entries(run.features ?? {})) all[tag] ||= on;
   const on = FONT_FEATURES.filter((tag) => all[tag] && tag !== "kern" && tag !== "liga").map((tag) => names[tag] ?? `Stylistic Set ${Number(tag.slice(2))}`);
-  if (on.length) ctx.warnings.push(`text "${layer.id}": turn on ${on.join(", ")} in Photoshop (Character panel menu › OpenType); Gesso can't write ${on.length > 1 ? "them" : "it"} into a PSD yet, so the letters change once the text is edited there`);
+  if (on.length) differs(ctx, `text "${layer.id}": turn on ${on.join(", ")} in Photoshop (Character panel menu › OpenType); Gesso can't write ${on.length > 1 ? "them" : "it"} into a PSD yet, so the letters change once the text is edited there`);
+  if (layer.style.features?.kern === false || layer.runs?.some((r) => r.features?.kern === false)) ctx.known.push(`text "${layer.id}" has kerning turned off, which the file keeps but Gesso doesn't read back`);
 }
 
 /** Paragraph spacing as Photoshop paragraph runs. The first starts at the top and the last ends the text, so neither gets any there. */
@@ -972,8 +1051,15 @@ function textTransform(part: LayerPart, x: number, y: number, ctx: Ctx): number[
   return [a, b, c, d, e + ctx.ox, f + ctx.oy];
 }
 
+/** A warning about something that will look different in Photoshop, so the health check expects it. */
+function differs(ctx: Ctx, message: string): void {
+  ctx.warnings.push(message);
+  ctx.known.push(message);
+}
+
 /** Distorted and warped text and shapes are written as pixels: Photoshop's warp data can't be written here. */
 function distorted(layer: Layer, ctx: Ctx): boolean {
+  if (layer.filters?.length) return true; // with filters Photoshop has, it's a smart object by now
   if (!layer.warp && !layer.quad) return false;
   ctx.warnings.push(`${layer.type} "${layer.id}" is ${layer.warp ? "warped" : "distorted"}, so it's written as pixels`);
   return true;

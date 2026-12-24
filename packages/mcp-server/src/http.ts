@@ -490,15 +490,17 @@ export async function readJson(req: IncomingMessage, res: ServerResponse, limitM
  * Where a workspace's files are linked from. Signed in, downloads and the upload page are signed links that
  * don't reveal the workspace; with a key URL, the key is already the person's to hold.
  */
-export function linksFor(sealer: Sealer | undefined, days: number, base: string, ws: { key: string; dir: string }, via: Via): { fileUrl?: (path: string) => string | undefined; uploadUrl?: string } {
+export function linksFor(sealer: Sealer | undefined, days: number, base: string, ws: { key: string; dir: string }, via: Via): { fileUrl?: (path: string) => string | undefined; uploadUrl?: string; keepDays?: number } {
+  const keepDays = days;
   const expires = (seconds: number) => Math.floor(Date.now() / 1000) + seconds;
   if (via === "oauth" && sealer) {
     return {
       fileUrl: (path) => (inside(ws.dir, path) ? `${base}/dl/${sealer.seal("gdl", { ws: ws.key, p: relative(ws.dir, path), exp: expires(days * 86_400) })}/${encodeURIComponent(basename(path))}` : undefined),
       uploadUrl: `${base}/u/${sealer.seal("gul", { ws: ws.key, exp: expires(86_400) })}`,
+      keepDays,
     };
   }
-  if (via === "key") return { fileUrl: (path) => (inside(ws.dir, path) ? `${base}/files/${ws.key}/${relative(ws.dir, path).split(sep).map(encodeURIComponent).join("/")}` : undefined) };
+  if (via === "key") return { fileUrl: (path) => (inside(ws.dir, path) ? `${base}/files/${ws.key}/${relative(ws.dir, path).split(sep).map(encodeURIComponent).join("/")}` : undefined), keepDays };
   return {};
 }
 
@@ -533,6 +535,7 @@ export async function serveMcp(req: IncomingMessage, res: ServerResponse, ws: { 
     ...(links.fileUrl ? { fileUrl: links.fileUrl } : {}),
     ...(links.uploadUrl ? { uploadUrl: links.uploadUrl } : {}),
     ...(links.psdHours ? { psdHours: links.psdHours } : {}),
+    ...(links.keepDays ? { keepDays: links.keepDays } : {}),
     ...(maxPixels ? { maxPixels } : {}),
     ...(disabledTools ? { disabledTools } : {}),
   });

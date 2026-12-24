@@ -39,9 +39,22 @@ They also ship in [the Gesso plugin](../plugins/gesso), copied there by `node sc
 ### Placeholders
 
 - **`"{{name}}"`** is a parameter. Alone in a string it keeps its type: a number, a list or an object. A `layer` parameter stands for its id, and `{{name.frame}}` reads the layer's frame. An `artboard` parameter gives its `w` and `h`.
-- **`"{{= expr}}"`** is arithmetic on numbers: `+ - * /`, parentheses, and `min`, `max`, `round`, `abs`, `floor` and `ceil`.
-- **`"forEach": "<selector>"`** repeats an op for each matching layer, as `{{each}}`.
-- **`"repeat": n`** repeats an op n times, with `{{i}}` counting from 0.
+- **`"{{list[i]}}"`** is an item of a list, and **`"{{a | b}}"`** is the first that isn't null.
+- **`"{{= expr}}"`** is arithmetic on numbers: `+ - * /`, parentheses, `min`, `max`, `round`, `abs`, `floor`, `ceil` and `sum` (which also take a list), and `<`, `>`, `<=`, `>=`, which give 1 or 0. `has(name)` is 1 when it isn't null or empty, and `count(name)` is the length of a list or a text. There are no angle functions: use the `arc` and `pie` shapes.
+- **`"forEach": "<selector>"`** repeats an op for each matching layer, as `{{each}}`; **`"forEach": "{{list}}"`** for each item of a list.
+- **`"repeat": n`** repeats an op n times. Both count in `{{i}}`, from 0.
+- **`"if"`** and **`"unless"`** keep or leave out an op by a value. Null, empty, 0 and false count as no.
+
+### Parameters
+
+- **`type`** is `layer`, `artboard`, `number`, `string`, `color`, `boolean`, `json`, `numbers`, `strings`, `colors`, or `font`: a font of the document, whose `{{name.cap}}` is the height of its capitals as a share of the size.
+- **`default`** makes it optional, `null` included. It can use the parameters before it: `"{{= size * 0.2}}"`.
+- **Limits:** `min`, `max` and `integer` for numbers, `options` for a choice, `minItems` and `maxItems` for lists, and `items` for a list that needs as many as another.
+- **`let`**, beside `params`, names values worked out from them, in order.
+
+### Icons
+
+The op `{ "op": "svg", "into": "…", "svg": "{{icon}}", "color": "…", "layer": { "id": …, "frame": … } }` draws an SVG (its markup, a path or a URL) as live shapes.
 
 `skill_apply` applies a recipe as one revision.
 
@@ -53,7 +66,7 @@ Each recipe needs an example in `examples/`, and a skill ships only when its exa
 
 An example starts from one of:
 - `layers`: synthetic photos from `packages/mcp-server/test/fixtures/photos.ts`, stacked bottom to top
-- `doc`: an inline document
+- `doc`: an inline document. A font asset with the uri `fixture:sans` is a plain sans of the computer the tests run on
 
 ### Steps and checks
 

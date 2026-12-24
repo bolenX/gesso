@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Anchor, Doc, docIssues, GENERATOR, layerIds, locate, matchFont, type Op, GESSO_URL, GESSO_VERSION, isConflict, normalizeDoc, outline, Patch, PRESETS, presetList, reflowArtboard, select, semanticErrors, xmpPacket } from "@gesso/core";
 import { type AssetLoader, clippingMap, type ColorOptions, cropRendered, defaultAssetLoader, difference, encode, type EncodeFormat, matteMap, matteReport, measure, missingFonts, type Region, renderArtboard, renderDoc, type Rendered, sampleAt, sharpnessMap, sideBySide, softProof, svgShapes, systemFontDirs, textFit, writePdf, writeSvg, zoomRendered } from "@gesso/render";
-import { importPsd, writePsd } from "@gesso/psd";
+import { importPsd } from "@gesso/psd";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import sharp from "sharp";
 import { existsSync } from "node:fs";
@@ -15,11 +15,15 @@ import { DOC_FORMAT } from "./format.js";
 import { prepareJob } from "./gen.js";
 import { importAsset, readSource } from "./import.js";
 import { loadSkills } from "./skills.js";
-import { describeRecipes, instantiate } from "./recipes.js";
+import { buildOps, describeRecipes } from "./recipes.js";
 import { preflight } from "./preflight.js";
 import { findSlices, renderSlice } from "./slices.js";
 import { batch, hideLayers, only, stamp } from "./production.js";
+import { healthyPsd } from "./psdExport.js";
+import { compareCopy, Copy, COPY_HELP, copyProblems, Exceptions, NEXT } from "./copyCheck.js";
 import { alignLayers, stackLayers } from "./merge.js";
+import { completeProfile, parseProfile, slotLayers, suggestProfile, TemplateShelf } from "./templates.js";
+import { Content, CONTENT_HELP, useTemplate } from "./templateUse.js";
 import { DocStore } from "./store.js";
 import { download, inside, resolvePath } from "./paths.js";
 import { fontShelf } from "./fonts.js";
@@ -34,12 +38,17 @@ export const TOOL_NAMES = [
   "canvas_list",
   "canvas_create",
   "psd_import",
+  "template_list",
+  "template_get",
+  "template_save",
+  "template_use",
   "canvas_outline",
   "canvas_get",
   "canvas_selection",
   "canvas_patch",
   "canvas_render",
   "canvas_inspect",
+  "copy_check",
   "artboard_create",
   "canvas_export",
   "font_list",
@@ -157,6 +166,8 @@ export type ServerOptions = {
   disabledTools?: ReadonlySet<string>;
   /** Hosted: the server deletes exported PSDs this many hours after export; every PSD export says so. */
   psdHours?: number;
+  /** Hosted: the server deletes a workspace nobody has used for this many days, templates included. */
+  keepDays?: number;
 };
 
 const hours = (n: number) => (n === 1 ? "1 hour" : `${n} hours`);
@@ -190,6 +201,7 @@ export function createServer({
   uploadUrl,
   disabledTools,
   psdHours,
+  keepDays,
 }: ServerOptions = {}): McpServer {
   const { exports, exported } = state;
   const scrub = confined ? scrubber(baseDir) : undefined;
@@ -208,6 +220,7 @@ export function createServer({
     {
       instructions: [
         "Gesso builds layered images as data and exports PSDs that stay editable in Photoshop.",
+        "For a new design from a PSD or a saved template, use template_list, template_save and template_use. Don't write a PSD script.",
         "Read documents with canvas_outline, change them only with canvas_patch, and check your work with canvas_render before finishing: zoom into regions at 100–200% for detail, compare with earlier revisions, and measure tones and colours with canvas_inspect.",
         ...(psdHours ? [`This server deletes exported PSDs ${hours(psdHours)} after export to keep room for fonts and images. Every time you export a PSD, tell the user, in your reply, the reminder the export result gives, and give them the download link.`] : []),
         ...(uploadUrl ? [`Files live in a private workspace on this server. The user can upload images, fonts and PSDs at ${uploadUrl} (the link works for a day), then give asset_import the path, such as uploads/photo.jpg. asset_import also takes a URL or base64 data.`] : []),
@@ -237,7 +250,7 @@ export function createServer({
   // Every tool gets a human title and hints for the host's permissions; the tools that produce something also
   // open the result card.
 
-  const CARD_TOOLS = new Set(["canvas_create", "psd_import", "canvas_patch", "canvas_render", "canvas_export"]);
+  const CARD_TOOLS = new Set(["canvas_create", "psd_import", "template_use", "canvas_patch", "canvas_render", "canvas_export"]);
   const register: typeof server.registerTool = (name, config, cb) => {
     // Hosted: every result, warnings and errors included, goes out without the server's own paths.
     const run = scrub ? async (...args: unknown[]) => scrubValue(await (cb as (...a: unknown[]) => unknown)(...args), scrub) : cb;
@@ -437,7 +450,7 @@ export function createServer({
     "psd_import",
     {
       description:
-        "Open a Photoshop file as a Gesso document you can edit with canvas_patch. Artboards, groups, text (with mixed styling), shapes, smart objects, adjustments, masks and effects stay editable; pixel layers become images saved in the Gesso folder under imported/. Returns the outline and anything that couldn't be kept.",
+        "Open a Photoshop file as a Gesso document you can edit with canvas_patch. Artboards, groups, text (with mixed styling), shapes, smart objects, adjustments, masks and effects stay editable; pixel layers become images saved in the Gesso folder under imported/. Returns the outline and anything that couldn't be kept. To make new designs in its style, save it as a template next, with template_save.",
       inputSchema: {
         path: z.string().describe("The .psd file: relative to the Gesso folder, or absolute"),
         id: z.string().optional().describe("Document ID; defaults to the file name"),
@@ -468,6 +481,148 @@ export function createServer({
         const tree = outline(parsed.data);
         const notes = warnings.length ? `\n\nNot kept exactly:\n- ${warnings.join("\n- ")}` : "";
         return withCard(text(tree + notes), { kind: "create", doc: docId, revision: 0, outline: tree, warnings });
+      }),
+  );
+
+  /** Icons a recipe draws may be files or links, as in svg_import. */
+  const recipeSources = { loader, svg: async (source: string) => Buffer.from((await readSource({ source }, baseDir, confined, uploadUrl)).bytes).toString("utf8") };
+  const templates = new TemplateShelf(baseDir, loader);
+
+  register(
+    "template_list",
+    {
+      description:
+        "List the saved templates: designs kept with their fonts and a profile of what goes where, so a new design needs only its content. Look here first when the user asks for something in a design they've used before. Next: template_get for one's slots, or psd_import and template_save to add one.",
+      inputSchema: {},
+    },
+    async () =>
+      guard(() => {
+        const all = templates.names().map((name) => {
+          const { profile, savedAt } = templates.get(name);
+          return { name, ...(profile.description ? { description: profile.description } : {}), cards: Object.keys(profile.cards), savedAt };
+        });
+        return json(all.length ? { templates: all, next: "template_get shows what each card needs; template_use makes a new design" } : { templates: [], next: "Open the user's design with psd_import, then save it with template_save" });
+      }),
+  );
+
+  register(
+    "template_get",
+    {
+      description:
+        "Read a template's profile: its fonts, colours and rules, and each card's slots with their places, which are locked, and the text they hold now. The content it returns shows the shape template_use takes. With preview, also a picture of every card.",
+      inputSchema: { name: z.string(), preview: z.boolean().optional().describe("Also return a picture of the template's cards") },
+    },
+    async ({ name, preview }) =>
+      guard(async () => {
+        const { profile, doc: d, savedAt } = templates.get(name);
+        const missing = await fontProblems(d, true);
+        const content = {
+          cards: Object.entries(profile.cards).map(([card, { artboard, slots }]) => ({
+            card,
+            slots: Object.fromEntries(
+              Object.entries(slots).map(([slot, spec]) => {
+                const layer = select(d, `${artboard} #${slotLayers(slot, spec)[0]}`)[0]?.layer;
+                return [slot, spec.kind === "photo" ? { source: "path or URL" } : spec.kind === "chart" ? { recipe: "a chart from the infographics skill", params: {} } : layer?.type === "text" ? layer.content : ""];
+              }),
+            ),
+          })),
+        };
+        const result: CallToolResult = json({ name, savedAt, profile, ...(missing.length ? { missingFonts: missing } : {}), content, next: `template_use with { "template": "${name}", "doc": "a new id", "cards": [...] }: any of these cards, in any order and number` });
+        if (preview) {
+          const boards = [];
+          for (const { artboard } of Object.values(profile.cards)) {
+            const { w, h } = d.artboards.find((a) => a.id === artboard)!.frame;
+            checkSize(d, 1, artboard);
+            boards.push(await renderArtboard(d, artboard, { loader, scale: Math.min(1, 480 / Math.max(w, h)) }));
+          }
+          for (const [i, r] of boards.entries()) result.content.push({ type: "text", text: Object.keys(profile.cards)[i]! }, { type: "image", mimeType: "image/png", data: (await encode(r, "png")).toString("base64") });
+        }
+        return result;
+      }),
+  );
+
+  register(
+    "template_save",
+    {
+      description:
+        "Keep a document (usually from psd_import) as a template, with copies of its fonts and images, so new designs can be made from it with template_use. Call it without a profile first: it saves nothing and suggests one from the layers' names, sizes and places. Show the user the suggested cards, slots, fonts and colours in plain words, fix what they correct, and call it again with that profile to save. " +
+        'The profile: { name, fonts: { display, script, body… }, colors: { primary, accent, text }, cards: { "cover": { artboard, slots: { "headline": { layer, x, capTop, size, locked }, "script": { layer, after: "headline", gap }, "photo": { layer, keepClear: ["headline"] }, "chart": { layer: [ids of the layers it replaces], frame } } } }, rules: { bodyMax, iconLabel, artboardGap } }. ' +
+        "capTop is the top of the first line's capital letters. A locked slot can't be moved in new designs. Whatever is left out of a slot is measured from the design.",
+      inputSchema: {
+        doc: docId,
+        name: z.string().optional().describe('Short name, e.g. "carousel-a"; the document id when left out'),
+        profile: z.record(z.unknown()).optional().describe("What the user confirmed; leave it out to get a suggestion"),
+        replace: z.boolean().optional().describe("Overwrite the template of this name. Documents made from it keep working"),
+        allowMissingFonts: z.boolean().optional().describe("Save even when a font is missing. Ask the user first"),
+      },
+    },
+    async ({ doc, name, profile, replace, allowMissingFonts: allow }) =>
+      guard(async () => {
+        const d = store.get(doc);
+        const called = name ?? (typeof profile?.name === "string" ? profile.name : d.id);
+        const taken = templates.exists(called) && !replace ? `There's already a template "${called}". Pass replace: true to overwrite it (ask the user first), or another name.` : undefined;
+        const missing = await fontProblems(d, true);
+        if (!profile) {
+          const { profile: suggested, notes } = await suggestProfile(d, called, loader);
+          return json({
+            saved: false,
+            profile: suggested,
+            ...(notes.length ? { guesses: notes } : {}),
+            ...(missing.length ? { missingFonts: missing } : {}),
+            ...(taken ? { nameTaken: taken } : {}),
+            next: `Nothing is saved yet. Tell the user, in plain words, which cards and slots this found, what's locked, and the fonts and colours.${missing.length ? " Add the missing fonts first (font_list, then asset_import): places are measured with them." : ""} Then call template_save again with the profile they confirm.`,
+          });
+        }
+        if (taken) return error(taken);
+        if (missing.length && !allow) return error(`Not saved: the design is missing fonts, so new designs would be set in others:\n- ${missing.join("\n- ")}\nNext: look for them with font_list ({ "names": [...] }) and add them with asset_import, or ${shelf.howToAdd}. To save without them, pass allowMissingFonts: true.`);
+        const { profile: complete, notes } = await completeProfile(parseProfile({ ...profile, name: called }), d, loader, allow);
+        const saved = await templates.save(complete, d);
+        return json({ saved: true, template: called, cards: Object.keys(complete.cards), fonts: Object.values(saved.doc.assets).filter((a) => a.kind === "font").map((a) => a.family), profile: complete, ...(notes.length ? { notes } : {}), ...(keepDays ? { keep: `Tell the user: this server deletes a workspace that isn't used for ${keepDays} days, templates included, so they should keep the PSD and fonts` } : {}), next: `Make a new design with template_use ({ "template": "${called}", "doc": "a new id", "cards": [...] }); template_get shows the content each card takes` });
+      }),
+  );
+
+  register(
+    "template_use",
+    {
+      description:
+        `Make a new document from a saved template and its content: any of its cards, in any order and number. Text takes the template's look and place, photos go in as smart objects cropped to their frame, charts are drawn as live shapes, and locked slots stay where they are. ${CONTENT_HELP} ` +
+        "Returns the outline, the layout checks and any text of the template's own that's left. Then look at every card with canvas_render, run copy_check with the approved copy, and export with canvas_export.",
+      inputSchema: {
+        template: z.string(),
+        doc: z.string().describe("ID for the new document"),
+        cards: Content.shape.cards,
+        replace: z.boolean().optional().describe("Overwrite a saved document with this id, discarding its history"),
+      },
+    },
+    async ({ template: name, doc, cards, replace }) =>
+      guard(async () => {
+        const template = templates.get(name);
+        if (store.exists(doc) && !replace) return error(`A document called "${doc}" already exists. Next: use another id, change it with canvas_patch, or pass replace: true to start it over.`);
+        const recipe = (skill: string, recipeName: string) => {
+          const found = skills.find((s) => s.name === skill)?.recipes?.recipes;
+          if (!found?.[recipeName]) throw new Error(found ? `No recipe "${recipeName}" in ${skill}. Recipes: ${Object.keys(found).join(", ")}. Next: use one of those` : `No skill "${skill}" with recipes. Next: skill_read lists the skills`);
+          return found[recipeName]!;
+        };
+        const { doc: made, warnings, fixedText } = await useTemplate(template, { id: doc, content: { cards }, baseDir, loader, confined, uploadUrl, recipe, sources: recipeSources });
+        store.put(made, author);
+        const missing = await fontProblems(made, true);
+        const checks: Record<string, unknown> = {};
+        for (const a of made.artboards) {
+          const issues = await preflight(made, a.id, loader);
+          if (issues.length) checks[a.id] = issues;
+        }
+        const tree = outline(made);
+        const result = {
+          doc,
+          revision: made.revision,
+          outline: tree,
+          ...(warnings.length ? { warnings } : {}),
+          ...(missing.length ? { missingFonts: missing } : {}),
+          preflight: Object.keys(checks).length ? checks : "no problems found",
+          ...(fixedText.length ? { fixedText: { note: "The template's own words that no slot holds. Check they belong in this design; change or remove them with canvas_patch", texts: fixedText } } : {}),
+          next: "Look at every card with canvas_render. Fix what's wrong with canvas_patch, or call template_use again with replace: true. Then copy_check with the approved copy, and canvas_export with the same copy",
+        };
+        return withCard(json(result), { kind: "create", doc, revision: made.revision, outline: tree, warnings });
       }),
   );
 
@@ -696,9 +851,10 @@ export function createServer({
           return error(names.length ? `No recipe "${recipeName}" in ${skill.name}. Recipes: ${names.join(", ")}` : `${skill.name} has no recipes; follow its steps with canvas_patch`);
         }
         const history = store.history(doc);
-        const ops = instantiate(recipe, params, history.head);
+        const { head } = history;
+        const ops = await buildOps(recipe, params, head, recipeSources);
         if (dryRun) return json({ ops });
-        const result = history.apply(Patch.parse({ doc, baseRevision: baseRevision ?? history.head.revision, ops }), author, { selection: store.selection(doc) });
+        const result = history.apply(Patch.parse({ doc, baseRevision: baseRevision ?? head.revision, ops }), author, { selection: store.selection(doc) });
         if (isConflict(result)) return error(`Stale baseRevision; the document is at revision ${history.head.revision}.`);
         store.save(doc);
         const tree = outline(history.head);
@@ -867,20 +1023,25 @@ export function createServer({
         preflight: z
           .boolean()
           .optional()
-          .describe("Also list layout problems: text and logos in a preset's safe-zone margins or off the artboard, type too small to read, images enlarged past their pixels, hidden or empty layers, text that overflows, a word alone on a last line or split in two, and body text (role \"body\") sized differently from the other artboards"),
+          .describe("Also list layout problems: text and logos in a preset's safe-zone margins or off the artboard, type too small to read, images enlarged past their pixels, hidden or empty layers, text that overflows, a word alone on a last line or split in two, and body text (role \"body\") sized differently from the other artboards. In a document made from a template, also whether its locked slots, sizes and clear areas are as the template says"),
+        subjects: z
+          .array(Region.extend({ name: z.string().optional() }))
+          .max(20)
+          .optional()
+          .describe("With preflight: boxes in artboard px around what text must not cover in the photos (a face, a product), read off a canvas_render"),
         textFit: z
           .boolean()
           .optional()
           .describe("Also report how each text layer really falls: the box around its letters (\"ink\"), every line with its words, ink and baseline, the size once shrunk to fit, and any overflow. Use it to place things beside text; to keep a layer beside a text as it changes, set the layer's \"after\" instead. With layers, only those"),
       },
     },
-    async ({ doc, artboard, region, layers, revision, samples, sampleSize, map, matte, preflight: wantPreflight, textFit: wantFit }) =>
+    async ({ doc, artboard, region, layers, revision, samples, sampleSize, map, matte, preflight: wantPreflight, subjects, textFit: wantFit }) =>
       guard(async () => {
         if ((matte || map === "matte") && !layers?.length) return error("A matte check needs layers: the cut-out's layer id, measured alone on transparency.");
         const history = store.history(doc);
         let d = revision === undefined ? history.head : history.at(revision);
         const id = pickArtboard(d, artboard);
-        const issues = wantPreflight ? await preflight(d, id, loader) : undefined;
+        const issues = wantPreflight || subjects?.length ? await preflight(d, id, loader, subjects) : undefined;
         const fit = wantFit ? await fitReport(d, id, layers) : undefined;
         checkSize(d, 1, id);
         if (layers?.length) d = only(d, id, new Set(layers));
@@ -910,6 +1071,25 @@ export function createServer({
           content.push({ type: "image", mimeType: "image/png", data: png.toString("base64") });
         }
         return { content };
+      }),
+  );
+
+  register(
+    "copy_check",
+    {
+      description:
+        "Compare a document's live text with the approved copy, card by card, before exporting or showing it. Reports missing, added, changed and hidden text, with the words that differ. Line breaks and All Caps styling don't count; words, numbers, punctuation and typed capitals do. Text inside images can't be read. canvas_export takes the same copy and refuses when it doesn't match.",
+      inputSchema: {
+        doc: docId,
+        copy: Copy.describe(COPY_HELP),
+        exceptions: Exceptions.optional().describe("Differences the user agreed to"),
+      },
+    },
+    async ({ doc, copy, exceptions }) =>
+      guard(async () => {
+        const d = store.get(doc);
+        const report = await compareCopy(d, copy, exceptions, loader);
+        return json({ doc, revision: d.revision, ...report, ...(report.ok ? {} : { next: `Next: ${NEXT}` }) });
       }),
   );
 
@@ -1029,9 +1209,9 @@ export function createServer({
         const d = store.get(doc);
         checkSize(d, request.scale);
         if (!allowMissingFonts) await requireFonts(d, request.format);
-        const { files } = await batch(d, { ...request, color: { ...(color ? { color } : {}), ...(profile ? { profile: profilePath(profile) } : {}) } }, baseDir, loader, confined);
+        const { files, failed } = await batch(d, { ...request, color: { ...(color ? { color } : {}), ...(profile ? { profile: profilePath(profile) } : {}) } }, baseDir, loader, confined);
         for (const f of files) exported.add(f.path);
-        return json({ doc, revision: d.revision, files: files.map((f) => withUrl(f)) });
+        return json({ doc, revision: d.revision, files: files.map((f) => withUrl(f)), ...(failed.length ? { failed } : {}) });
       }),
   );
 
@@ -1039,7 +1219,7 @@ export function createServer({
     "canvas_export",
     {
       description:
-        "Export every artboard as an image file; the whole document as one layered PSD with artboards; each artboard as an editable SVG (vector shapes and real text; effects SVG can't express are embedded as images); or a PDF with a page per artboard (vector and selectable text, fonts embedded; for print, set bleed and marks). Writes a manifest.json too. Refuses when a font the text uses is missing, and says which and what to do.",
+        "Export every artboard as an image file; the whole document as one layered PSD with artboards; each artboard as an editable SVG (vector shapes and real text; effects SVG can't express are embedded as images); or a PDF with a page per artboard (vector and selectable text, fonts embedded; for print, set bleed and marks). Writes a manifest.json too. Refuses when a font the text uses is missing, and says which and what to do. Every PSD is checked before it's written (its structure, and that it opens again looking the same), and one that fails isn't delivered.",
       inputSchema: {
         doc: docId,
         outDir: z.string().describe("Directory to write into, relative to the server's base directory"),
@@ -1058,21 +1238,28 @@ export function createServer({
           .boolean()
           .optional()
           .describe('Also export each layer named like a file ("logo.png", "200% hero.jpg", "hero.jpg80", "512x512 icon.png"), alone and cropped, as Photoshop\'s Generate › Image Assets does'),
+        copy: Copy.optional().describe(`${COPY_HELP}. The export is refused when the text doesn't match`),
+        copyExceptions: Exceptions.optional().describe("Differences from the copy the user agreed to, as in copy_check"),
+        allowCopyMismatch: z.boolean().optional().describe("Export even though the text doesn't match the copy. Ask the user first"),
         allowMissingFonts,
       },
     },
-    async ({ doc, outDir, format, scale, images, dpi, bleed, marks, color, profile, slices, allowMissingFonts }, extra) =>
+    async ({ doc, outDir, format, scale, images, dpi, bleed, marks, color, profile, slices, copy, copyExceptions, allowCopyMismatch, allowMissingFonts }, extra) =>
       guard(async () => {
         const d = store.get(doc);
         checkSize(d, format === "psd" ? 1 : scale);
         if (!allowMissingFonts) await requireFonts(d, format);
+        const checked = copy && (await compareCopy(d, copy, copyExceptions, loader));
+        const mismatch = checked && !checked.ok ? copyProblems(checked) : undefined;
+        if (mismatch && !allowCopyMismatch) throw new Error(`"${d.id}" doesn't match the approved copy, so it wasn't exported:\n- ${mismatch.join("\n- ")}\nNext: ${NEXT} To export it as it is, ask the user first, then pass allowCopyMismatch: true.`);
+        const verdict = checked && { copy: mismatch ? { ok: false, differences: mismatch } : { ok: true, cards: checked.cards.length } };
         const dir = resolvePath(baseDir, outDir, confined);
         // Large documents can take longer than an agent waits for one tool call. The export keeps
         // running in the background; calling again with the same arguments picks up the result.
-        const key = JSON.stringify([d.id, d.revision, dir, format, scale, images, dpi, bleed, marks, color, profile, slices]);
+        const key = JSON.stringify([d.id, d.revision, dir, format, scale, images, dpi, bleed, marks, color, profile, slices, verdict]);
         let job = exports.get(key);
         if (!job) {
-          job = runExport(d, dir, format, scale, images, { dpi, bleed, marks }, { ...(color ? { color } : {}), ...(profile ? { profile: profilePath(profile) } : {}) }, slices ?? false);
+          job = runExport(d, dir, format, scale, images, { dpi, bleed, marks }, { ...(color ? { color } : {}), ...(profile ? { profile: profilePath(profile) } : {}) }, slices ?? false, verdict);
           exports.set(key, job);
           job.then(
             () => setTimeout(() => exports.delete(key), 10 * 60_000).unref(),
@@ -1122,6 +1309,8 @@ export function createServer({
     print: { dpi?: number; bleed?: number; marks?: boolean } = {},
     color: ColorOptions = {},
     slices = false,
+    /** More for the manifest and the answer, such as how the copy check went. */
+    extra: Record<string, unknown> = {},
   ): Promise<CallToolResult> {
     if (color.color === "cmyk" && format !== "jpeg" && format !== "tiff") throw new Error("CMYK export needs format jpeg or tiff (PSD and PDF stay RGB)");
     await mkdir(dir, { recursive: true });
@@ -1143,10 +1332,10 @@ export function createServer({
       }
     }
     if (format === "psd") {
-      const result = await writePsd(d, { loader });
+      const result = await healthyPsd(d, loader);
       const path = resolve(dir, `${d.id}.psd`);
       await writeFile(path, result.bytes);
-      files.push({ artboards: d.artboards.map((a) => a.id), path, warnings: result.warnings });
+      files.push({ artboards: d.artboards.map((a) => a.id), path, warnings: result.warnings, health: result.health });
       flats = result.flats;
     }
     // PSD and SVG exports also write a flat PNG of each artboard unless images is false.
@@ -1171,7 +1360,7 @@ export function createServer({
       }
     }
     const manifestPath = resolve(dir, "manifest.json");
-    const manifest = { generator: GENERATOR, doc: d.id, revision: d.revision, exportedAt: new Date().toISOString(), format, scale, files };
+    const manifest = { generator: GENERATOR, doc: d.id, revision: d.revision, exportedAt: new Date().toISOString(), format, scale, ...extra, files };
     await writeFile(manifestPath, JSON.stringify(scrub ? scrubValue(manifest, scrub) : manifest, null, 2));
 
     const cardFiles: CardFile[] = [];

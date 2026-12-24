@@ -1,0 +1,23 @@
+{
+ "description": "Two rings of one size, with their labels level",
+ "doc": {
+  "id": "card",
+  "revision": 0,
+  "assets": {"sans": {"uri": "fixture:sans", "kind": "font", "family": "Example Sans"}},
+  "artboards": [{"id": "a", "name": "Card", "frame": {"x": 0, "y": 0, "w": 600, "h": 600}, "background": "#FFFFFF", "layers": []}]
+ },
+ "steps": [
+  {
+   "recipe": "ring-pair",
+   "params": {"artboard": "a", "x": 50, "y": 50, "w": 500, "h": 500, "percents": [67, 100], "numbers": ["67%", "100%"], "labels": ["said yes", "said maybe"]}
+  }
+ ],
+ "checks": [
+  {"what": "each ring says what it shows", "field": {"target": "#rings-1", "path": "name", "equals": "Ring 67%"}},
+  {"what": "the first ring's size", "field": {"target": "#rings-1-track", "path": "frame.w", "equals": 225}},
+  {"what": "the second ring's size is the same", "field": {"target": "#rings-2-track", "path": "frame.w", "equals": 225}},
+  {"what": "a full ring closes", "field": {"target": "#rings-2-arc", "path": "shape.sweep", "equals": 360}},
+  {"what": "two rings with a number and a label each, and nothing else", "count": {"selector": "*", "equals": 11}},
+  {"what": "nothing overflows, splits or is too small", "preflight": {"maxErrors": 0, "maxWarnings": 0}}
+ ]
+}

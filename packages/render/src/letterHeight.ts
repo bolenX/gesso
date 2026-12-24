@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import type { CanvasKit } from "canvaskit-wasm";
+import { loadCanvasKit } from "./canvaskit.js";
 
 // Photoshop sets a text box's first baseline by the height of a letter, read from the font's outlines: a
 // capital since 2027, a lowercase "d" before. Files it saved measure so to the pixel, across fonts whose
@@ -17,6 +18,11 @@ export function letterHeight(ck: CanvasKit, font: Uint8Array, letter: "H" | "d")
   const height = measure(ck, font, letter) ?? 0.72;
   heights.set(key, height);
   return height;
+}
+
+/** The height of a font file's capitals as a share of its size, for placing text by what's seen of it. */
+export async function capHeight(font: Uint8Array): Promise<number> {
+  return letterHeight(await loadCanvasKit(), font, "H");
 }
 
 function measure(ck: CanvasKit, bytes: Uint8Array, letter: string): number | undefined {

@@ -128,7 +128,7 @@ This is a known Cursor bug, not a Gesso one. Outside the Editor window, Cursor r
    }
    ```
 
-3. **Restart gesso.** In Cursor's MCP list, turn gesso off and on again, or quit Cursor (⌘Q) and reopen it. It should show 22 tools.
+3. **Restart gesso.** In Cursor's MCP list, turn gesso off and on again, or quit Cursor (⌘Q) and reopen it. It should show Gesso's tools, such as `canvas_create`.
 
 The paths depend on how you installed Node. Always use what the commands print; these are the usual ones:
 
@@ -215,7 +215,7 @@ Start `hermes chat`. If Hermes is already running, run `/reload-mcp`. Gesso's to
 
 ## The Gesso plugin
 
-The plugin bundles two things: a connection to Gesso's free hosted server, and Gesso's 32 skills plus a get-started guide, which your agent loads when a task needs them. It's one folder, [`plugins/gesso`](../plugins/gesso), that every agent below reads in its own format.
+The plugin bundles two things: a connection to Gesso's free hosted server, and Gesso's 34 skills plus a get-started guide, which your agent loads when a task needs them. It's one folder, [`plugins/gesso`](../plugins/gesso), that every agent below reads in its own format.
 
 | Agent | Install |
 | --- | --- |

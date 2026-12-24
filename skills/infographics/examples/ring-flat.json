@@ -1,0 +1,22 @@
+{
+ "description": "A ring with flat ends covers a quarter of the circle: its top right quarter is filled, its others aren't",
+ "doc": {
+  "id": "card",
+  "revision": 0,
+  "assets": {"sans": {"uri": "fixture:sans", "kind": "font", "family": "Example Sans"}},
+  "artboards": [{"id": "a", "name": "Card", "frame": {"x": 0, "y": 0, "w": 600, "h": 600}, "background": "#FFFFFF", "layers": []}]
+ },
+ "steps": [
+  {
+   "recipe": "ring",
+   "params": {"artboard": "a", "x": 50, "y": 50, "w": 500, "h": 500, "percent": 25, "roundEnds": false, "thickness": 80, "color": "#000000", "trackColor": "#FFFFFF"}
+  }
+ ],
+ "checks": [
+  {"what": "a quarter is 90 degrees", "field": {"target": "#ring-arc", "path": "shape.sweep", "equals": 90}},
+  {"what": "the top right quarter of the band is dark", "metric": "luminance.mean", "region": [480, 200, 50, 50], "max": 5},
+  {"what": "the bottom right isn't", "metric": "luminance.mean", "region": [480, 350, 50, 50], "min": 250},
+  {"what": "the top left isn't", "metric": "luminance.mean", "region": [70, 200, 50, 50], "min": 250},
+  {"what": "no words were added: a group, a track and an arc", "count": {"selector": "*", "equals": 3}}
+ ]
+}

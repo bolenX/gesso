@@ -354,6 +354,49 @@ export function difference(before: Rendered, after: Rendered, amplify = 4): { st
   return { stats, image: { ...after, pixels: out } };
 }
 
+/** What two renders look like apart, judged by averages over small squares: edges drawn half a pixel off don't count, a missing layer does. */
+export type CellDifference = {
+  /** The mean colour difference (ΔE) over the picture. */
+  mean: number;
+  /** The share of squares, 0..1, that differ visibly. */
+  share: number;
+  /** Where those are. */
+  bounds?: { x: number; y: number; w: number; h: number };
+};
+
+export function cellDifference(before: Rendered, after: Rendered, size = 16, visible = 6): CellDifference {
+  if (before.width !== after.width || before.height !== after.height) throw new Error("Compared renders must be the same size");
+  const { width: w, height: h } = after;
+  const lab = (r: Rendered, cx: number, cy: number, out: Float64Array) => {
+    const sum = [0, 0, 0];
+    const [x1, y1] = [Math.min(w, cx + size), Math.min(h, cy + size)];
+    for (let y = cy; y < y1; y++) {
+      for (let x = cx, i = (y * w + cx) * 4; x < x1; x++, i += 4) {
+        const a = r.pixels[i + 3]! / 255;
+        for (let c = 0; c < 3; c++) sum[c]! += r.pixels[i + c]! * a + 255 * (1 - a); // over white
+      }
+    }
+    const n = (x1 - cx) * (y1 - cy) * 255;
+    rgbToLab(sum[0]! / n, sum[1]! / n, sum[2]! / n, out);
+  };
+  const [a, b] = [new Float64Array(3), new Float64Array(3)];
+  let [total, cells, differ] = [0, 0, 0];
+  let [x0, y0, x1, y1] = [w, h, -1, -1];
+  for (let y = 0; y < h; y += size) {
+    for (let x = 0; x < w; x += size) {
+      lab(before, x, y, a);
+      lab(after, x, y, b);
+      const e = Math.hypot(a[0]! - b[0]!, a[1]! - b[1]!, a[2]! - b[2]!);
+      total += e;
+      cells++;
+      if (e < visible) continue;
+      differ++;
+      [x0, y0, x1, y1] = [Math.min(x0, x), Math.min(y0, y), Math.max(x1, Math.min(w, x + size)), Math.max(y1, Math.min(h, y + size))];
+    }
+  }
+  return { mean: total / cells, share: differ / cells, ...(differ ? { bounds: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } } : {}) };
+}
+
 /** Two renders side by side with a gap, before on the left. */
 export function sideBySide(before: Rendered, after: Rendered, gap = 6): Rendered {
   const w = before.width + gap + after.width;

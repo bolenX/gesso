@@ -102,6 +102,10 @@ export const Meta = z.object({
   description: z.string().optional(),
   locked: z.boolean().optional(),
   provenance: Provenance.optional(),
+  /** The template slot this layer fills, by the slot's name on its artboard's card. */
+  slot: z.string().optional(),
+  /** On a photo: where its subjects are (a face, a product), as fractions of the photo's own box, for the check that text stays clear of them. */
+  subjects: z.array(z.object({ name: z.string().optional(), x: z.number(), y: z.number(), w: z.number().positive(), h: z.number().positive() })).optional(),
 });
 export type Meta = z.infer<typeof Meta>;
 
@@ -720,9 +724,58 @@ export const OpaqueBlock = z.object({
   attachedTo: Id.optional(),
 });
 
+/** What a template knows about one place on a card. Lengths are in artboard px. */
+export const TemplateSlot = z.object({
+  /** The layer that fills it, or several for a chart; the slot's own name when left out. */
+  layer: z.union([Id, z.array(Id).min(1)]).optional(),
+  kind: z.enum(["text", "photo", "chart"]).optional(),
+  /** What the text is for; body text and icon labels follow the profile's rules. */
+  role: z.enum(["headline", "body", "label", "source"]).optional(),
+  /** Text: the left edge of its box, and the top of its first line's capitals. */
+  x: z.number().optional(),
+  capTop: z.number().optional(),
+  size: z.number().positive().optional(),
+  /** Text that follows the last word of another slot, `gap` px on, on the same baseline. */
+  after: z.string().optional(),
+  gap: z.number().optional(),
+  /** Its position can't be changed in a document made from the template. */
+  locked: z.boolean().optional(),
+  /** Photo and chart: the area they fill. */
+  frame: Box.optional(),
+  /** Photo: the text slots that mustn't run over its subjects. */
+  keepClear: z.array(z.string()).optional(),
+});
+export type TemplateSlot = z.infer<typeof TemplateSlot>;
+
+export const TemplateCard = z.object({ artboard: Id, description: z.string().optional(), slots: z.record(TemplateSlot) });
+export type TemplateCard = z.infer<typeof TemplateCard>;
+
+/** Measures every card keeps to. */
+export const TemplateRules = z.object({
+  /** The largest body text, in px. */
+  bodyMax: z.number().positive().optional(),
+  /** The size of the labels beside icons, in px. */
+  iconLabel: z.number().positive().optional(),
+  /** Between artboards, in px. */
+  artboardGap: z.number().nonnegative().optional(),
+});
+
+/** A template's own description: its fonts and colours by what they're for, its cards and their slots, and its rules. */
+export const TemplateProfile = z.object({
+  name: Id,
+  description: z.string().optional(),
+  fonts: z.record(z.string()),
+  colors: z.record(Color),
+  cards: z.record(TemplateCard),
+  rules: TemplateRules.optional(),
+});
+export type TemplateProfile = z.infer<typeof TemplateProfile>;
+
 export const Artboard = z.object({
   id: Id,
   name: z.string(),
+  /** The template card it was made from. */
+  card: z.string().optional(),
   frame: Box,
   preset: z.string().optional(),
   background: Paint.optional(),
@@ -747,6 +800,8 @@ export const Doc = z.object({
   /** Linked across artboards. */
   symbols: z.record(SmartObject).optional(),
   artboards: z.array(Artboard),
+  /** The template it was made from, with the profile as it was then, so the document can be checked on its own. */
+  template: z.object({ name: Id, profile: TemplateProfile }).optional(),
   unknown: z.array(OpaqueBlock).optional(),
 });
 export type Doc = z.infer<typeof Doc>;

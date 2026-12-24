@@ -4,7 +4,25 @@ Versions of `gesso-mcp`, the npm package and Claude Desktop extension. Each vers
 
 ## Unreleased
 
-The first parts of letting agents work from a PSD template with Gesso's tools alone. Opening a PSD and exporting it again now keeps its fonts, its text positions and its overlays, and charts, icons and headlines in two fonts no longer need any calculating.
+Agents can now work from a PSD template with Gesso's tools alone: save a design once, then make each new one from its content. Opening a PSD and exporting it again keeps its fonts, its text positions and its overlays, charts are live shapes, and every PSD is checked before it's delivered.
+
+### Templates, charts and checks
+
+- **Templates:** `template_save` turns an open design into a template. It suggests the cards, slots, fonts, colours and rules to confirm with the user, then keeps them with the design's fonts and images in the workspace. `template_use` makes a new document from any of its cards, in any order and number. `template_list` and `template_get` show what there is.
+- **Locked slots stay put.** Moving one is refused, with the reason. `capTop` places text by the top of its capitals.
+- **Photos in templates** go in as smart objects, clipped to their frame, with a crop focus and an optional live gradient under the text.
+- **`infographics` skill:** `ring`, `ring-pair`, `bars`, `unit-grid`, `dials`, `icon-row` and `big-number`, as named groups of live shapes and live text, true to their numbers. They never add words of their own.
+- **`brand-template` skill:** the whole round, from the PSD to the checked export.
+- **`copy_check`** compares the live text with the approved copy, card by card: missing, added, changed and hidden text. Line breaks and All Caps don't count. `canvas_export` takes `copy` and refuses when it doesn't match.
+- **Preflight checks template designs:** locked places within 1 px, sizes against the template's rules, and text over a photo's subjects (`subjects`). It now judges whether text is cut off by its letters, not by the room in its box.
+- **Every PSD is checked before it's delivered:** the artboard count, left-over data, embedded files, layer ids and boxes, and that it looks the same when it's opened again. A file that fails isn't written, and the message says what to do. [docs/release-check.md](docs/release-check.md) lists the samples to open in Photoshop by hand.
+- **Much smaller PSDs with photos:** a placed photo is embedded as its own file, as Photoshop does, instead of as pixels.
+- **Recipes** can take lists, fonts, options and icons, repeat steps and leave steps out. See [skills/README.md](skills/README.md).
+- **Fixed: filters and warps on a placed photo** weren't written to the PSD, so they vanished when Photoshop updated the smart object. They're now live smart filters and a live warp, or pixels with a warning when Photoshop has no equal.
+- **Fixed: filters on shapes and text,** and the masks of groups and adjustment layers, were lost in a PSD or on opening it.
+- **Fixed: a symbol placed only inside another symbol** left an unused file in the PSD.
+- **Fixed: text with letter spacing** came back up to a few pixels off when its PSD was opened again.
+- **Fixed: phone photos came in sideways.** `asset_import` turns them upright. Photos imported before stay as they are.
 
 ### Typography and shapes
 
