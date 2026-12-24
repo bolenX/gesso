@@ -39,3 +39,15 @@ export function defaultAssetLoader(baseDir = process.cwd(), options: LoaderOptio
     return readFile(path);
   };
 }
+
+/** Loads an asset's bytes, with an error that says which asset and how to fix it. */
+export async function loadAsset(loader: AssetLoader, id: string, asset: Asset): Promise<Uint8Array> {
+  try {
+    return await loader(asset);
+  } catch (err) {
+    const reason = (err as NodeJS.ErrnoException).code === "ENOENT" ? "the file isn't there" : (err as Error).message;
+    throw new Error(
+      `Asset "${id}" (${asset.uri}) couldn't be loaded: ${reason}. Point it at the right file with asset_import (same id, replace: true), or change the layers that use it.`,
+    );
+  }
+}

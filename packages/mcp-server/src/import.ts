@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import type { Asset } from "@gesso/core";
-import { fontUri, parseCube, readFontFaces } from "@gesso/render";
+import { FONT_REF, fontUri, parseCube, readFontFaces, systemFontPath } from "@gesso/render";
 import sharp from "sharp";
 import { download, resolvePath } from "./paths.js";
 
@@ -42,6 +42,12 @@ export async function importAsset(request: ImportRequest, baseDir: string, confi
     const res = await download(source!, confined);
     bytes = res.bytes;
     extension = FONT_TYPES[res.type?.split(";")[0] ?? ""] ?? extname(new URL(source!).pathname).toLowerCase();
+  } else if (source!.startsWith(FONT_REF)) {
+    // A font on this computer, named the way font_list names it on a shared server.
+    const path = systemFontPath(source!);
+    if (!path) throw new Error(`The font "${source!.slice(FONT_REF.length)}" isn't installed here. Call font_list to see the fonts there are.`);
+    bytes = await readFile(path);
+    uri = source!;
   } else {
     const path = resolvePath(baseDir, source!, confined);
     if (!existsSync(path)) {

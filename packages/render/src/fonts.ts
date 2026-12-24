@@ -18,6 +18,8 @@ export type FontFace = {
   /** usWeightClass: 400 regular, 700 bold. */
   weight: number;
   italic: boolean;
+  /** usWidthClass: 5 normal, less is condensed, more is expanded. */
+  width: number;
   /** Face index inside a .ttc collection; 0 for a single-face file. */
   face: number;
 };
@@ -68,9 +70,11 @@ async function readFace(read: Read, at: number, index: number): Promise<FontFace
   const os2 = dir.get("OS/2");
   let weight = 400;
   let italic = false;
+  let width = 5;
   if (os2 && os2.length >= 64) {
     const o = view(await read(os2.offset, 64));
     weight = o.getUint16(4);
+    width = o.getUint16(6) || 5;
     italic = (o.getUint16(62) & 1) === 1;
   }
   const family = names.get(16) ?? names.get(1);
@@ -83,6 +87,7 @@ async function readFace(read: Read, at: number, index: number): Promise<FontFace
     postscriptName: names.get(6),
     weight,
     italic: italic || /italic|oblique/i.test(style),
+    width,
     face: index,
   };
 }

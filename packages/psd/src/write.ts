@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { adjustmentAssets, xmpPacket, type AdjustmentLayer, type Artboard, type BlendMode, paintColor, type Doc, type Effect, type Layer, type Paint, type Shape, type TextLayer } from "@gesso/core";
-import { compose, defaultAssetLoader, renderArtboard, renderLayerParts, transformPoint, type Affine, type AssetLoader, type Box, type Backdrop, type LayerPart, type Rendered } from "@gesso/render";
+import { adjustmentAssets, displayRuns, gradientAngle, xmpPacket, type AdjustmentLayer, type Artboard, type BlendMode, paintColor, type Doc, type Effect, type Layer, type Paint, type Shape, type TextLayer, type TextRun } from "@gesso/core";
+import { compose, defaultAssetLoader, fontFor, loadFonts, postscriptName, renderArtboard, renderLayerParts, transformPoint, type Affine, type AssetLoader, type Box, type Backdrop, type LayerPart, type LoadedFont, type Rendered } from "@gesso/render";
 import {
   writePsdUint8Array,
   type AdjustmentLayer as PsdAdjustment,
@@ -45,7 +45,8 @@ export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdR
   const bounds = unionBounds(doc.artboards);
   const width = Math.round(bounds.right - bounds.left);
   const height = Math.round(bounds.bottom - bounds.top);
-  const composite = new Uint8Array(width * height * 4);
+  // The flattened preview: white between artboards, where programs that show only the preview would put black.
+  const composite = new Uint8Array(width * height * 4).fill(255);
   const warnings: string[] = [];
   const children: PsdLayer[] = [];
   const asArtboards = options.artboards ?? true;
@@ -56,6 +57,8 @@ export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdR
     const asset = doc.assets[id];
     if (asset) luts.set(id, await (options.loader ?? defaultAssetLoader())(asset));
   }
+
+  const { fonts } = await loadFonts(doc, options.loader);
 
   // Each placed symbol is written once as an embedded PSD.
   const linkedFiles: LinkedFile[] = [];
@@ -85,17 +88,19 @@ export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdR
   }
 
   const flats: Rendered[] = [];
-  for (const artboard of doc.artboards) {
+  // Layers are written from a copy whose translucent colours are opaque, with the transparency in the fill opacity.
+  const live = { ...doc, artboards: doc.artboards.map((a) => ({ ...a, layers: opaqueColours(a.layers, warnings) })) };
+  for (const artboard of live.artboards) {
     const ox = Math.round(artboard.frame.x - bounds.left);
     const oy = Math.round(artboard.frame.y - bounds.top);
     const rendered = await renderArtboard(doc, artboard.id, options.loader ? { loader: options.loader } : {});
     blit(composite, width, rendered.pixels, rendered.width, rendered.height, ox, oy);
     flats.push(rendered);
 
-    const { parts, width: artboardWidth, warnings: w } = await renderLayerParts(doc, artboard.id, { ...(options.loader ? { loader: options.loader } : {}), ...(rendered.masks?.size ? { masks: rendered.masks } : {}) });
+    const { parts, width: artboardWidth, warnings: w } = await renderLayerParts(live, artboard.id, { ...(options.loader ? { loader: options.loader } : {}), ...(rendered.masks?.size ? { masks: rendered.masks } : {}) });
     warnings.push(...w.map((msg) => `${artboard.id}: ${msg}`));
-    const embedded = await embedLayers(doc, artboard, parts, ox, oy, options, linkedFiles, warnings);
-    const ctx: Ctx = { doc, parts, ox, oy, width: artboardWidth, warnings, symbolFiles, artboard: artboard.id, luts, embedded };
+    const embedded = await embedLayers(live, artboard, parts, ox, oy, options, linkedFiles, warnings);
+    const ctx: Ctx = { doc: live, parts, ox, oy, width: artboardWidth, warnings, symbolFiles, artboard: artboard.id, luts, fonts, embedded };
 
     const ctxBackdrops = rendered.backdrops ?? new Map();
     ctx.backdrops = ctxBackdrops;
@@ -130,6 +135,69 @@ export async function writePsd(doc: Doc, options: PsdOptions = {}): Promise<PsdR
   return { bytes, warnings, flats };
 }
 
+/**
+ * The layers with flat translucent colours made opaque and their transparency moved to the layer's fill opacity:
+ * Photoshop's colours have no alpha, so that's how a semi-transparent shape or text stays live. A shape whose fill
+ * and stroke can't share one fill opacity becomes a group of two shapes. Distorted layers are embedded as
+ * documents of their own, which come through here in turn.
+ */
+function opaqueColours(layers: Layer[], warnings: string[]): Layer[] {
+  return layers.map((layer, i): Layer => {
+    if (layer.type === "group") return { ...layer, children: opaqueColours(layer.children, warnings) };
+    if (layer.quad || layer.warp) return layer;
+    const clipBase = !layer.clip && layers[i + 1]?.clip === true;
+    const faded = (fade: number, changes: object): Layer => {
+      const effects = layer.effects?.map((e) => fadedEffect(e, fade));
+      return { ...layer, ...changes, fillOpacity: (layer.fillOpacity ?? 1) * fade, ...(effects ? { effects } : {}) } as Layer;
+    };
+    const asPixels = (what: string) => {
+      warnings.push(`${layer.type} "${layer.id}" is written as pixels: ${what}`);
+      return layer;
+    };
+
+    if (layer.type === "text") {
+      const colours = [layer.style.fill === undefined ? "#000000" : paintColor(layer.style.fill), ...(layer.runs ?? []).flatMap((r) => r.fill ?? [])];
+      const fade = alpha(colours[0]!);
+      if (fade === 1 || !colours.every((c) => alpha(c) === fade) || clipBase) return layer;
+      return faded(fade, { style: { ...layer.style, fill: opaque(colours[0]!) }, ...(layer.runs ? { runs: layer.runs.map((r) => (r.fill ? { ...r, fill: opaque(r.fill) } : r)) } : {}) });
+    }
+    if (layer.type !== "shape") return layer;
+    const { fill, stroke } = layer;
+    const [fillAlpha, strokeAlpha] = [typeof fill === "string" ? alpha(fill) : 1, stroke && typeof stroke.paint === "string" ? alpha(stroke.paint) : 1];
+    if (fillAlpha === 1 && strokeAlpha === 1) return layer;
+    if (clipBase) return asPixels("layers are clipped to it and its colour is semi-transparent. Use an opaque colour and the layer's opacity to keep it live");
+    if (!fill || !stroke) return faded(fillAlpha * strokeAlpha, fill ? { fill: opaque(fill as string) } : { stroke: { ...stroke!, paint: opaque(stroke!.paint as string) } });
+    if (layer.clip) return asPixels("its fill or stroke is semi-transparent and it's clipped to another layer. Draw the fill and the stroke as two layers to keep them live");
+
+    // Both, not equally opaque: one shape each, on the same outline, in a group that takes everything else.
+    const { shape } = layer;
+    const group: Record<string, unknown> = { ...layer };
+    for (const key of ["shape", "fill", "stroke"]) delete group[key];
+    const piece = (part: string, paint: object, fade: number): Layer =>
+      ({ id: `${layer.id}:${part}`, name: `${layer.name} ${part}`, type: "shape", shape, ...paint, ...(fade < 1 ? { fillOpacity: fade } : {}), frame: { anchor: "top-left", w: "100%", h: "100%" } }) as Layer;
+    return {
+      ...group,
+      type: "group",
+      isolation: "isolate",
+      children: [
+        piece("fill", { fill: typeof fill === "string" ? opaque(fill) : fill }, fillAlpha),
+        piece("stroke", { stroke: { ...stroke, paint: typeof stroke.paint === "string" ? opaque(stroke.paint) : stroke.paint } }, strokeAlpha),
+      ],
+    } as Layer;
+  });
+}
+
+/** The colour without its alpha. */
+const opaque = (colour: string) => colour.slice(0, 7);
+
+/** An effect as it looks on a layer drawn at `fade`: fill opacity doesn't fade effects, but a translucent colour did. */
+function fadedEffect(e: Effect, fade: number): Effect {
+  if (e.kind === "background-blur") return e;
+  if (e.kind === "bevel") return { ...e, highlightOpacity: (e.highlightOpacity ?? 0.75) * fade, shadowOpacity: (e.shadowOpacity ?? 0.75) * fade };
+  const usual = { "drop-shadow": 0.35, "outer-glow": 0.75, "inner-shadow": 0.75, "inner-glow": 0.75, satin: 0.5 }[e.kind as string] ?? 1;
+  return { ...e, opacity: (e.opacity ?? usual) * fade };
+}
+
 /** Per-artboard state. Part pixels are artboard-sized; ox/oy place them in the document. */
 type Ctx = {
   doc: Doc;
@@ -144,6 +212,8 @@ type Ctx = {
   backdrops?: Map<string, Backdrop>;
   /** .cube files for Color Lookup layers, by asset id; Photoshop keeps the LUT inside the layer. */
   luts: Map<string, Uint8Array>;
+  /** The document's fonts, for the names Photoshop finds them by. */
+  fonts: LoadedFont[];
   /** Layers written as smart objects (live smart filters, or a corner pin), by layer id. */
   embedded: Map<string, Placed>;
 };
@@ -419,7 +489,7 @@ function backgroundLayer(artboard: Artboard, ox: number, oy: number): PsdLayer {
     const [r, g, b] = hex(bg);
     const data = new Uint8Array(w * h * 4);
     for (let i = 0; i < data.length; i += 4) data.set([r, g, b, 255], i);
-    return { name: "Background", top: oy, left: ox, bottom: oy + h, right: ox + w, imageData: { width: w, height: h, data }, vectorFill: { type: "color", color: rgb(bg) } };
+    return { name: "Background", top: oy, left: ox, bottom: oy + h, right: ox + w, imageData: { width: w, height: h, data }, vectorFill: { type: "color", color: rgb(bg) }, ...(alpha(bg) < 1 ? { fillOpacity: alpha(bg) } : {}) };
   }
   return { name: "Background", top: oy, left: ox, bottom: oy + h, right: ox + w };
 }
@@ -440,31 +510,66 @@ function maskData(mask: Uint8Array, ctx: Ctx): PsdLayer["mask"] {
   return { left: ctx.ox, top: ctx.oy, right: ctx.ox + width, bottom: ctx.oy + height, defaultColor: 0, imageData: { width, height, data } };
 }
 
+const FONT_CAPS = { none: 0, small: 1, all: 2 } as const;
+
 function psdText(layer: TextLayer, part: LayerPart, ctx: Ctx): NonNullable<PsdLayer["text"]> {
   const { style } = layer;
-  const box = offset(part.box, ctx);
   const size = part.fontSize ?? style.size;
-  const font = Object.values(ctx.doc.assets).find((a) => a.kind === "font" && a.family === style.font);
   const fill = style.fill === undefined ? "#000000" : paintColor(style.fill);
+  const align = style.align ?? "start";
   const justification = { start: "left", center: "center", end: "right", justify: "justify-left" } as const;
   const area = layer.box?.kind !== "point";
   if (layer.direction === "rtl") ctx.warnings.push(`text "${layer.id}": RTL paragraph direction is not written to PSD yet`);
+  const first = part.lines?.[0];
+  const baseline = first ? first.baseline - part.box.y : size * 0.8;
+  // Photoshop measures the first baseline from the top of the box itself, so the box goes where that lands on Gesso's.
+  const top = area && first ? baseline - (part.firstAscent ?? 0) : 0;
+  const height = Math.max(part.box.h - top, (part.textBottom ?? part.box.y) - part.box.y - top);
+  const anchor = align === "center" ? part.box.w / 2 : align === "end" ? part.box.w : 0;
+  const { leading, runs } = psdLeading(layer, part, size / style.size);
   return {
     text: layer.content.replace(/\n/g, "\r"),
-    transform: textTransform(part, area ? 0 : size * 0.8, ctx),
+    transform: area ? textTransform(part, 0, top, ctx) : textTransform(part, anchor, baseline, ctx),
     shapeType: area ? "box" : "point",
-    ...(area ? { boxBounds: [0, 0, box.w, box.h] } : {}),
+    ...(area ? { boxBounds: [0, 0, part.box.w, height] } : {}),
     style: {
-      font: { name: font?.postscriptName ?? style.font.replace(/\s+/g, "") },
+      ...psdFont(style.font, style.weight, ctx),
       fontSize: size,
       fillColor: rgb(fill),
       tracking: style.tracking ?? 0,
-      ...(style.leading ? { leading: style.leading, autoLeading: false } : { autoLeading: true }),
-      ...((style.weight ?? 400) >= 600 && !font?.postscriptName ? { fauxBold: true } : {}),
+      ...(leading ? { leading, autoLeading: false } : { autoLeading: true }),
+      ...(style.caps ? { fontCaps: FONT_CAPS[style.caps] } : {}),
     },
-    paragraphStyle: { justification: justification[style.align ?? "start"] },
-    ...(layer.runs ? { styleRuns: textRuns(layer, size, ctx) } : {}),
+    paragraphStyle: { justification: justification[align] },
+    ...(runs ? { styleRuns: textRuns(layer, runs, size, ctx) } : {}),
   };
+}
+
+/**
+ * The leading Photoshop needs to space the lines as Gesso drew them. Text placed Photoshop's way keeps its own
+ * settings. Gesso's own layout has other line heights, so the drawn spacing is written, per line when it varies.
+ */
+function psdLeading(layer: TextLayer, part: LayerPart, k: number): { leading?: number | undefined; runs?: TextRun[] | undefined } {
+  const { style, runs } = layer;
+  if ((layer.box?.firstBaseline ?? "half-leading") !== "half-leading") return { leading: style.leading && style.leading * k, runs };
+  const lines = part.lines ?? [];
+  const steps = lines.slice(1).map((l, i) => l.baseline - lines[i]!.baseline);
+  if (!steps.length) return { leading: style.leading, runs: runs?.map((run) => ({ ...run, leading: undefined })) };
+  const even = steps.every((s) => Math.abs(s - steps[0]!) < 0.05);
+  // Capitals can be longer than the letters they stand for (ß), which shifts where lines start.
+  const sameLength = (displayRuns(layer) ?? []).reduce((n, r) => n + r.text.length, 0) === layer.content.length || !displayRuns(layer);
+  if (even || !sameLength) return { leading: steps[0]!, runs: runs?.map((run) => ({ ...run, leading: undefined })) };
+  const starts = lines.map((l) => l.start);
+  let at = 0;
+  const split = (runs ?? [{ text: layer.content }]).flatMap((run) => {
+    const [from, to] = [at, (at += run.text.length)];
+    const cuts = [from, ...starts.filter((s) => s > from && s < to), to];
+    return cuts.slice(1).map((end, i): TextRun => {
+      const line = Math.max(0, starts.filter((s) => s <= cuts[i]!).length - 1);
+      return { ...run, text: run.text.slice(cuts[i]! - from, end - from), leading: steps[Math.max(0, line - 1)]! / k };
+    });
+  });
+  return { leading: steps[0]!, runs: split };
 }
 
 function psdAdjustment(adjustment: AdjustmentLayer["adjustment"], ctx: Ctx): PsdAdjustment {
@@ -655,25 +760,30 @@ function vectorShape(layer: Extract<Layer, { type: "shape" }>, part: LayerPart, 
   };
 }
 
+/** The font as Photoshop names it, with Faux Bold where the render thickens the letters itself. */
+function psdFont(name: string, weight: number | undefined, ctx: Ctx): { font: { name: string }; fauxBold?: boolean } {
+  const choice = fontFor(ctx.fonts, name, weight);
+  const faux = choice ? choice.fauxBold : (weight ?? 400) >= 600;
+  return { font: { name: postscriptName(choice?.font, name) }, ...(faux ? { fauxBold: true } : {}) };
+}
+
 /** Mixed styling as Photoshop style runs, sized like the rendered text. */
-function textRuns(layer: TextLayer, size: number, ctx: Ctx): NonNullable<NonNullable<PsdLayer["text"]>["styleRuns"]> {
+function textRuns(layer: TextLayer, runs: TextRun[], size: number, ctx: Ctx): NonNullable<NonNullable<PsdLayer["text"]>["styleRuns"]> {
   const k = size / layer.style.size;
-  const fontFor = (family: string) => Object.values(ctx.doc.assets).find((a) => a.kind === "font" && a.family === family);
-  return layer.runs!.map((run) => {
-    const family = run.font ?? layer.style.font;
-    const font = fontFor(family);
-    const weight = run.weight ?? layer.style.weight ?? 400;
-    return {
-      length: run.text.length,
-      style: {
-        font: { name: font?.postscriptName ?? family.replace(/\s+/g, "") },
-        fontSize: (run.size ?? layer.style.size) * k,
-        ...(run.fill ? { fillColor: rgb(run.fill) } : {}),
-        ...(run.tracking !== undefined ? { tracking: run.tracking } : {}),
-        ...(weight >= 600 && !font?.postscriptName ? { fauxBold: true } : {}),
-      },
-    };
-  });
+  // A run starts from the layer's style, so it has to switch off a Faux Bold it doesn't share.
+  const plain = psdFont(layer.style.font, layer.style.weight, ctx).fauxBold ? { fauxBold: false } : {};
+  return runs.map((run) => ({
+    length: run.text.length,
+    style: {
+      ...plain,
+      ...psdFont(run.font ?? layer.style.font, run.weight ?? layer.style.weight, ctx),
+      fontSize: (run.size ?? layer.style.size) * k,
+      ...(run.fill ? { fillColor: rgb(run.fill) } : {}),
+      ...(run.tracking !== undefined ? { tracking: run.tracking } : {}),
+      ...(run.leading !== undefined ? { leading: run.leading * k, autoLeading: false } : {}),
+      ...(run.caps ? { fontCaps: FONT_CAPS[run.caps] } : {}),
+    },
+  }));
 }
 
 /** Gesso effects as Photoshop layer styles, with the same defaults the renderer uses. Spread (choke) is a percentage Photoshop stores as a plain number. */
@@ -757,7 +867,7 @@ function psdEffects(effects: Effect[]): LayerEffectsInfo {
         ...on,
         opacity: e.opacity ?? 1,
         blendMode: psdBlend(e.blend),
-        angle: e.angle ?? 90,
+        angle: gradientAngle(e),
         type: e.style ?? "linear",
         scale: e.scale ?? 100,
         reverse: e.reverse ?? false,
@@ -778,7 +888,7 @@ function psdEffects(effects: Effect[]): LayerEffectsInfo {
   return info;
 }
 
-/** Photoshop fill content for a paint, or null when it can't be expressed (a translucent flat colour). */
+/** Photoshop fill content for a paint, or null when it can't be expressed (a mesh, or a translucent flat colour opaqueColours left alone). */
 function vectorContent(paint: Paint, turn: number): VectorContent | null {
   if (typeof paint === "string") return alpha(paint) < 1 ? null : { type: "color", color: rgb(paint) };
   // Photoshop has no mesh gradients: those shapes stay pixels.
@@ -787,7 +897,7 @@ function vectorContent(paint: Paint, turn: number): VectorContent | null {
     type: "solid",
     name: "Gesso gradient",
     style: paint.kind === "linear-gradient" ? "linear" : "radial",
-    ...(paint.kind === "linear-gradient" ? { angle: paint.angle - turn } : {}),
+    ...(paint.kind === "linear-gradient" ? { angle: gradientAngle(paint) - turn } : {}),
     scale: 100,
     colorStops: paint.stops.map((s) => ({ color: rgb(s.color), location: s.offset, midpoint: 0.5 })),
     opacityStops: paint.stops.map((s) => ({ opacity: alpha(s.color), location: s.offset, midpoint: 0.5 })),
@@ -820,9 +930,9 @@ function placePoints(points: number[], matrix: Affine | undefined, ctx: Ctx): nu
   return out;
 }
 
-/** Photoshop's text matrix: the layer's rotation, then the text origin (baseline for point text). */
-function textTransform(part: LayerPart, baseline: number, ctx: Ctx): number[] {
-  const [a, b, c, d, e, f] = compose(part.matrix, [1, 0, 0, 1, part.box.x, part.box.y + baseline])!;
+/** Photoshop's text matrix: the layer's rotation, then the text origin within its box (the baseline for point text). */
+function textTransform(part: LayerPart, x: number, y: number, ctx: Ctx): number[] {
+  const [a, b, c, d, e, f] = compose(part.matrix, [1, 0, 0, 1, part.box.x + x, part.box.y + y])!;
   return [a, b, c, d, e + ctx.ox, f + ctx.oy];
 }
 
@@ -847,10 +957,6 @@ function blendingRanges(blendIf: NonNullable<Layer["blendIf"]>): NonNullable<Psd
 
 function psdBlend(blend: BlendMode | undefined): PsdBlendMode {
   return (blend ?? "normal").replace("-", " ") as PsdBlendMode;
-}
-
-function offset(box: Box, ctx: Ctx): Box {
-  return { x: box.x + ctx.ox, y: box.y + ctx.oy, w: box.w, h: box.h };
 }
 
 function hex(color: string): [number, number, number] {

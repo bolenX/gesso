@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { AUTO_LEADING } from "@gesso/core";
 import type { Artboard, Asset, BlendMode, Doc, Effect, Filter, Layer, Paint, SmartObject } from "@gesso/core";
 import { readPsd, type BezierPath, type Color as PsdColor, type Layer as PsdLayer, type LinkedFile, type VectorContent } from "ag-psd";
 import sharp from "sharp";
@@ -191,62 +192,94 @@ async function convertLayer(layer: PsdLayer, origin: Box, ctx: Ctx): Promise<Lay
   return { ...base, type: "image", asset, fit: "fill", frame: bounds } as Layer;
 }
 
+type TextStyle = NonNullable<NonNullable<PsdLayer["text"]>["style"]>;
+const CAPS = ["none", "small", "all"] as const;
+
 async function convertText(layer: PsdLayer, base: Record<string, unknown>, origin: Box, ctx: Ctx): Promise<Layer> {
   const text = layer.text!;
-  const style = text.style ?? {};
+  const shared = text.style ?? {};
+  // The shared style only has what every run agrees on; the layer's own style is its first run's.
+  const style: TextStyle = { ...shared, ...text.styleRuns?.[0]?.style };
   const [a = 1, b = 0, c = 0, d = 1, tx = 0, ty = 0] = text.transform ?? [];
   const scale = Math.hypot(a, b) || 1;
   const rotation = (Math.atan2(b, a) * 180) / Math.PI;
-  const size = round((style.fontSize ?? 24) * scale, 2);
-  const family = await fontFamily(style.font?.name, ctx);
+  const sizeOf = (s: TextStyle) => round((s.fontSize ?? 24) * scale, 2);
+  const leadingOf = (s: TextStyle) => (s.leading && !s.autoLeading ? round(s.leading * scale, 2) : undefined);
+  const capsOf = (s: TextStyle) => CAPS[s.fontCaps ?? 0] ?? "none";
+  const size = sizeOf(style);
   const align = { left: "start", center: "center", right: "end", "justify-left": "justify", "justify-center": "justify", "justify-right": "justify", "justify-all": "justify" } as const;
-  const content = text.text.replace(/\r/g, "\n").replace(/\n$/, "");
-  const textStyle: Record<string, unknown> = { font: family, size };
+  const content = lineBreaks(text.text).replace(/\n$/, "");
+  const textStyle: Record<string, unknown> = { font: await fontFamily(style.font?.name, ctx), size };
   if (style.fillColor) textStyle.fill = hex(style.fillColor);
   if (style.tracking) textStyle.tracking = style.tracking;
-  if (style.leading && !style.autoLeading) textStyle.leading = round(style.leading * scale, 2);
+  if (leadingOf(style)) textStyle.leading = leadingOf(style);
   if (style.fauxBold) textStyle.weight = 700;
-  const justification = text.paragraphStyle?.justification;
+  if (capsOf(style) !== "none") textStyle.caps = capsOf(style);
+  const justification = text.paragraphStyle?.justification ?? text.paragraphStyleRuns?.[0]?.style.justification;
   if (justification && justification !== "left") textStyle.align = align[justification];
 
+  // Gesso turns a layer around the centre of its box: put the box where Photoshop's matrix takes (px, py) to its place.
+  const place = (w: number, h: number, px: number, py: number): Box => {
+    const [cos, sin] = [Math.cos(Math.atan2(b, a)), Math.sin(Math.atan2(b, a))];
+    const [dx, dy] = [w / 2 - px, h / 2 - py];
+    return { x: tx + cos * dx - sin * dy - w / 2 - origin.x, y: ty + sin * dx + cos * dy - h / 2 - origin.y, w, h };
+  };
   let frame: Box;
   let box: Record<string, unknown>;
   if (text.shapeType === "box" && text.boxBounds) {
     const [l = 0, t = 0, r = 0, btm = 0] = text.boxBounds;
     const [w, h] = [(r - l) * scale, (btm - t) * scale];
-    // Gesso rotates around the box centre: find where Photoshop's matrix puts it.
     const [cx, cy] = [a * ((l + r) / 2) + c * ((t + btm) / 2) + tx, b * ((l + r) / 2) + d * ((t + btm) / 2) + ty];
     frame = { x: cx - w / 2 - origin.x, y: cy - h / 2 - origin.y, w, h };
-    box = { kind: "area" };
+    box = { kind: "area", firstBaseline: firstBaseline(text) };
   } else {
-    // Point text sits on its baseline; Gesso places the top of the line.
+    // Point text hangs from a point on its first baseline: the line's left end, middle or right end.
     const w = Math.max(1, (layer.right ?? 0) - (layer.left ?? 0));
     const h = Math.max(1, (layer.bottom ?? 0) - (layer.top ?? 0));
-    frame = { x: tx - origin.x, y: ty - size * 0.8 - origin.y, w, h };
-    box = { kind: "point" };
+    const baseline = round(size * 0.8, 2);
+    frame = place(w, h, textStyle.align === "center" ? w / 2 : textStyle.align === "end" ? w : 0, baseline);
+    box = { kind: "point", firstBaseline: baseline };
   }
   const out: Record<string, unknown> = { ...base, type: "text", content, style: textStyle, box, frame: rounded(frame) };
   if (Math.abs(rotation) > 0.01) out.rotation = round(rotation, 2);
   if (text.styleRuns && text.styleRuns.length > 1) {
     let at = 0;
     const runs = [];
-    for (const run of text.styleRuns) {
-      const piece = text.text.slice(at, at + run.length).replace(/\r/g, "\n");
-      at += run.length;
+    for (const { length, style: own } of text.styleRuns) {
+      const run: TextStyle = { ...shared, ...own };
+      const piece = lineBreaks(text.text.slice(at, at + length));
+      at += length;
       const r: Record<string, unknown> = { text: piece };
-      if (run.style.font?.name && run.style.font.name !== style.font?.name) r.font = await fontFamily(run.style.font.name, ctx);
-      if (run.style.fontSize && run.style.fontSize !== style.fontSize) r.size = round(run.style.fontSize * scale, 2);
-      if (run.style.fillColor) r.fill = hex(run.style.fillColor);
-      if (run.style.tracking !== undefined && run.style.tracking !== style.tracking) r.tracking = run.style.tracking;
-      if (run.style.fauxBold) r.weight = 700;
+      if (run.font?.name && run.font.name !== style.font?.name) r.font = await fontFamily(run.font.name, ctx);
+      if (sizeOf(run) !== size) r.size = sizeOf(run);
+      if (run.fillColor && hex(run.fillColor) !== textStyle.fill) r.fill = hex(run.fillColor);
+      if ((run.tracking ?? 0) !== (style.tracking ?? 0)) r.tracking = run.tracking ?? 0;
+      if (leadingOf(run) !== leadingOf(style)) r.leading = leadingOf(run) ?? round(sizeOf(run) * AUTO_LEADING, 2);
+      if (Boolean(run.fauxBold) !== Boolean(style.fauxBold)) r.weight = run.fauxBold ? 700 : 400;
+      if (capsOf(run) !== capsOf(style)) r.caps = capsOf(run);
       runs.push(r);
     }
     // Photoshop ends text with a paragraph mark Gesso doesn't keep.
     const last = runs[runs.length - 1]!;
     last.text = (last.text as string).replace(/\n$/, "");
-    if (runs.map((r) => r.text).join("") === content) out.runs = runs.filter((r) => r.text !== "");
+    const kept = runs.filter((r) => r.text !== "");
+    if (runs.map((r) => r.text).join("") === content && kept.some((r) => Object.keys(r).length > 1)) out.runs = kept;
   }
   return out as Layer;
+}
+
+/** Photoshop ends a paragraph with \r and breaks a line inside one (Shift+Return) with \u0003. */
+const lineBreaks = (text: string) => text.replaceAll("\r", "\n").replaceAll("\u0003", "\n");
+
+/**
+ * How the file places a text box's first line. Photoshop 2027 measures it by the capitals and says so in the
+ * text's frame; it also does that for text without a frame, which other programs write. A frame that says
+ * nothing is from an older Photoshop, which measures by the "d".
+ */
+function firstBaseline(text: NonNullable<PsdLayer["text"]>): "ascent" | "cap-height" {
+  // ag-psd's types capitalise this key; what it reads doesn't.
+  const frame = text.textPath?.data as { baselineAlignment?: { flag?: number } } | undefined;
+  return !frame || frame.baselineAlignment?.flag === 2 ? "cap-height" : "ascent";
 }
 
 /** The family a font asset registers for this PostScript name, adding the asset when the font is installed. */

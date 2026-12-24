@@ -1,8 +1,8 @@
 import type { Artboard, Doc, Layer, Paint } from "@gesso/core";
-import { isComputedMask, isKeyMask, isStandardBlend, paintColor } from "@gesso/core";
+import { displayRuns, gradientAngle, isComputedMask, isKeyMask, isStandardBlend, paintColor } from "@gesso/core";
 import sharp from "sharp";
 import { defaultAssetLoader, type AssetLoader } from "./assets.js";
-import { extractFace } from "./fonts.js";
+import { fontFor, loadFonts, type LoadedFont } from "./docFonts.js";
 import { resolveFrame, type Box } from "./layout.js";
 import { encode, layerTransform, renderArtboard, renderLayerParts, type LayerPart } from "./render.js";
 
@@ -31,7 +31,9 @@ type Ctx = {
   parts: Map<string, LayerPart>;
   loader: AssetLoader;
   defs: string[];
-  fonts: Set<string>;
+  /** The document's fonts, and those the text drawn so far uses. */
+  faces: LoadedFont[];
+  fonts: Set<LoadedFont>;
   warnings: string[];
   ids: number;
 };
@@ -42,7 +44,8 @@ export async function writeSvg(doc: Doc, artboardId: string, options: SvgOptions
   const loader = options.loader ?? defaultAssetLoader();
   const { parts, warnings } = await renderLayerParts(doc, artboardId, { loader });
   const pdf = options.target === "pdf";
-  const ctx: Ctx = { pdf, doc, artboard, parts, loader, defs: [], fonts: new Set(), warnings: [...warnings], ids: 0 };
+  const { fonts: faces } = await loadFonts(doc, loader);
+  const ctx: Ctx = { pdf, doc, artboard, parts, loader, defs: [], faces, fonts: new Set(), warnings: [...warnings], ids: 0 };
   const { w, h } = artboard.frame;
   const body: string[] = [];
 
@@ -62,7 +65,7 @@ export async function writeSvg(doc: Doc, artboardId: string, options: SvgOptions
   }
   for (const layer of layers.slice(flatten + 1)) body.push(await element(layer, ctx));
 
-  const style = options.embedFonts === false || pdf ? "" : await fontFaces(ctx);
+  const style = options.embedFonts === false || pdf ? "" : fontFaces(ctx);
   const svg = [
     `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">`,
     `<title>${esc(artboard.name)}</title>`,
@@ -194,35 +197,35 @@ function text(layer: Extract<Layer, { type: "text" }>, part: LayerPart, ctx: Ctx
   const { style } = layer;
   const size = part.fontSize ?? style.size;
   const k = size / style.size;
-  ctx.fonts.add(style.font);
+  const base = svgFont(style.font, style.weight, ctx);
   const attrs = [
-    `font-family="${esc(style.font)}"`,
+    `font-family="${esc(base.family)}"`,
     `font-size="${num(size)}"`,
     `fill="${style.fill === undefined ? "#000000" : esc(colorOf(paintColor(style.fill)))}"`,
     ...(alphaOf(style.fill === undefined ? "#000000" : paintColor(style.fill)) < 1 ? [`fill-opacity="${alphaOf(paintColor(style.fill!))}"`] : []),
-    ...(style.weight && style.weight !== 400 ? [`font-weight="${style.weight}"`] : []),
+    ...(base.weight && base.weight !== 400 ? [`font-weight="${base.weight}"`] : []),
     ...(style.tracking ? [`letter-spacing="${num((style.tracking / 1000) * size)}"`] : []),
     `xml:space="preserve"`,
   ];
   const runSpan = (run: NonNullable<typeof layer.runs>[number], piece: string) => {
-    if (run.font) ctx.fonts.add(run.font);
+    const font = run.font || run.weight ? svgFont(run.font ?? style.font, run.weight ?? style.weight, ctx) : base;
     const a = [
-      ...(run.font ? [`font-family="${esc(run.font)}"`] : []),
+      ...(run.font || font.family !== base.family ? [`font-family="${esc(font.family)}"`] : []),
       ...(run.size ? [`font-size="${num(run.size * k)}"`] : []),
-      ...(run.weight ? [`font-weight="${run.weight}"`] : []),
+      ...((font.weight ?? 400) !== (base.weight ?? 400) ? [`font-weight="${font.weight ?? 400}"`] : []),
       ...(run.fill ? [`fill="${colorOf(run.fill)}"`] : []),
       ...(run.tracking !== undefined ? [`letter-spacing="${num((run.tracking / 1000) * (run.size ?? style.size) * k)}"`] : []),
     ];
     return a.length ? `<tspan ${a.join(" ")}>${esc(piece)}</tspan>` : esc(piece);
   };
-  // Run boundaries as UTF-16 offsets into content.
-  const runs = layer.runs ?? [{ text: layer.content }];
+  // Run boundaries as UTF-16 offsets into the text as drawn.
+  const runs = displayRuns(layer) ?? [{ text: layer.content }];
   const spans = (from: number, to: number) => {
     let at = 0;
     const out: string[] = [];
     for (const run of runs) {
       const [s, e] = [Math.max(from, at), Math.min(to, at + run.text.length)];
-      if (s < e) out.push(runSpan(run, layer.content.slice(s, e)));
+      if (s < e) out.push(runSpan(run, run.text.slice(s - at, e - at)));
       at += run.text.length;
     }
     return out.join("");
@@ -235,7 +238,7 @@ function text(layer: Extract<Layer, { type: "text" }>, part: LayerPart, ctx: Ctx
     const align = style.align ?? "start";
     const anchor = align === "center" ? "middle" : align === "end" ? "end" : "start";
     const offset = align === "center" ? "50%" : align === "end" ? "100%" : num(layer.path.offset ?? 0);
-    return `<text ${attrs.join(" ")} text-anchor="${anchor}"><textPath href="#${id}" startOffset="${offset}">${spans(0, layer.content.length)}</textPath></text>`;
+    return `<text ${attrs.join(" ")} text-anchor="${anchor}"><textPath href="#${id}" startOffset="${offset}">${spans(0, Infinity)}</textPath></text>`;
   }
   const lines = (part.lines ?? []).map(
     (line) => `<tspan x="${num(line.left)}" y="${num(line.baseline)}">${spans(line.start, line.end)}</tspan>`,
@@ -270,7 +273,7 @@ function paintRef(paint: Paint, box: Box, ctx: Ctx): string {
   const [cx, cy] = [box.x + box.w / 2, box.y + box.h / 2];
   if (paint.kind === "linear-gradient") {
     // Same geometry as the renderer: 0° runs left to right, 90° bottom to top.
-    const a = (paint.angle * Math.PI) / 180;
+    const a = (gradientAngle(paint) * Math.PI) / 180;
     const [dx, dy] = [Math.cos(a), -Math.sin(a)];
     const half = (Math.abs(box.w * dx) + Math.abs(box.h * dy)) / 2;
     ctx.defs.push(
@@ -305,19 +308,19 @@ async function raster(layer: Layer, part: LayerPart, ctx: Ctx): Promise<string> 
   return `<image ${attrs.join(" ")} x="${crop.x}" y="${crop.y}" width="${crop.w}" height="${crop.h}" href="${dataUri("image/png", png)}"/>`;
 }
 
-async function fontFaces(ctx: Ctx): Promise<string> {
-  const faces: string[] = [];
-  for (const family of ctx.fonts) {
-    const asset = Object.values(ctx.doc.assets).find((a) => a.kind === "font" && a.family === family);
-    if (!asset) continue;
-    try {
-      const bytes = extractFace(await ctx.loader(asset), asset.face ?? 0);
-      const format = String.fromCharCode(...bytes.subarray(0, 4)) === "OTTO" ? "opentype" : "truetype";
-      faces.push(`@font-face{font-family:"${family.replace(/"/g, "")}";src:url(${dataUri(`font/${format === "opentype" ? "otf" : "ttf"}`, bytes)}) format("${format}");}`);
-    } catch {
-      ctx.warnings.push(`font "${family}" couldn't be embedded; the SVG names it, so it shows where that font is installed`);
-    }
-  }
+/** The family and weight to write for a style. A font named by its file is the exact face, so it needs no weight. */
+function svgFont(name: string, weight: number | undefined, ctx: Ctx): { family: string; weight?: number | undefined } {
+  const choice = fontFor(ctx.faces, name, weight);
+  if (!choice) return { family: name, weight };
+  ctx.fonts.add(choice.font);
+  return { family: choice.font.label, weight: choice.own ? weight : undefined };
+}
+
+function fontFaces(ctx: Ctx): string {
+  const faces = [...ctx.fonts].map(({ label, bytes }) => {
+    const format = String.fromCharCode(...bytes.subarray(0, 4)) === "OTTO" ? "opentype" : "truetype";
+    return `@font-face{font-family:"${label.replace(/"/g, "")}";src:url(${dataUri(`font/${format === "opentype" ? "otf" : "ttf"}`, bytes)}) format("${format}");}`;
+  });
   return faces.length ? `<style>${faces.join("")}</style>` : "";
 }
 

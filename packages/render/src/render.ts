@@ -15,9 +15,10 @@ import type {
   SmartLayer,
   SmartObject,
   TextLayer,
+  TextRun,
+  DisplayRun,
 } from "@gesso/core";
-import { adjustmentAssets, filterAssets, isComputedMask, paintColor } from "@gesso/core";
-import { extractFace } from "./fonts.js";
+import { adjustmentAssets, AUTO_LEADING, displayRuns, gradientAngle, filterAssets, isComputedMask, paintColor } from "@gesso/core";
 import { meshVertices } from "./mesh.js";
 import { DISSOLVE, setBlend } from "./blend.js";
 import { blendIfWeights, chokeMask, computeCalculations, computeMask, refineMask } from "./masks.js";
@@ -25,11 +26,13 @@ import { backdropKey, differenceKey, fillHoles, planesOf } from "./matting.js";
 import { seamMap } from "./retouch.js";
 import { boxPlane, gaussBlur, readRaster, writeRaster } from "./cpu.js";
 import { applyFilter, filterReach, type FilterKit } from "./filters.js";
-import type { CanvasKit, Canvas, Font, Image, ImageFilter, Paint, Paragraph, Path, RuntimeEffect, Shader, Surface, Typeface, TypefaceFontProvider } from "canvaskit-wasm";
+import type { CanvasKit, Canvas, Font, FontStyle, Image, ImageFilter, LineMetrics, Paint, Paragraph, Path, RuntimeEffect, Shader, Surface, Typeface, TypefaceFontProvider } from "canvaskit-wasm";
 import sharp from "sharp";
 import { applyAdjustment, parseCube, type Lut3D } from "./adjust.js";
-import { defaultAssetLoader, type AssetLoader } from "./assets.js";
+import { defaultAssetLoader, loadAsset, type AssetLoader } from "./assets.js";
+import { fontFor, loadFonts, type FontChoice, type LoadedFont } from "./docFonts.js";
 import { loadCanvasKit } from "./canvaskit.js";
+import { letterHeight } from "./letterHeight.js";
 import { resolveFrame, type Box } from "./layout.js";
 import { rectToQuad, type Point } from "./perspective.js";
 
@@ -80,8 +83,12 @@ export type LayerPart = {
   mask?: Uint8Array;
   /** Font size after shrink-to-fit, for text layers. */
   fontSize?: number;
-  /** Laid-out lines of a text layer: UTF-16 ranges of content, with x and baseline in artboard units. */
+  /** Laid-out lines of a text layer: UTF-16 ranges of the text as drawn (displayRuns), with x and baseline in artboard units. */
   lines?: TextLine[];
+  /** Where Photoshop would set the first baseline below the top of a text box: the height of the first line's capitals. */
+  firstAscent?: number;
+  /** The bottom of the last line's descenders, in artboard units. */
+  textBottom?: number;
   /** Corner pin in artboard pixels (TL, TR, BR, BL), for smart layers and distorted layers. Includes any rotation. */
   quad?: Array<[number, number]>;
   /** The layer's own box before any distortion (quad or warp), in artboard pixels. */
@@ -133,6 +140,29 @@ export function compose(m: Affine | undefined, n: Affine | undefined): Affine | 
 export function transformPoint(m: Affine | undefined, x: number, y: number): [number, number] {
   return m ? [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]] : [x, y];
 }
+/** Where a line's baseline is drawn. Line metrics report it before rounding, up to a pixel away. */
+function drawnBaseline(para: Paragraph, line: number): number {
+  const metrics = para.getLineMetrics();
+  const shaped = para.getShapedLines();
+  return (shaped.length === metrics.length ? shaped[line]?.baseline : undefined) ?? metrics[line]!.baseline;
+}
+
+/** Text laid out in lines, with positions from the top left of where it's drawn. */
+type TextLayout = {
+  /** The widest line. */
+  width: number;
+  /** From the top to the last line's descenders. */
+  height: number;
+  /** The height the box must have for the text to count as fitting. */
+  needs: number;
+  /** The width the lines were aligned in. */
+  layoutWidth: number;
+  /** Where point text hangs from its box: 0 the left edge, 0.5 the middle, 1 the right edge. */
+  hang: number;
+  lines: TextLine[];
+  draw(c: Canvas, x: number, y: number): void;
+  delete(): void;
+};
 export type TextLine = { start: number; end: number; left: number; baseline: number };
 export type LayerParts = { width: number; height: number; parts: Map<string, LayerPart>; warnings: string[] };
 
@@ -222,9 +252,10 @@ type Resources = {
   /** Content hash of each image by asset id, so caches notice a changed file behind the same name. */
   hashes: Map<string, string>;
   fonts: TypefaceFontProvider;
-  families: Set<string>;
-  /** Font file bytes by family, for text that's laid out glyph by glyph (text on a path). */
-  fontData: Map<string, Uint8Array>;
+  /** The document's fonts, with every name each goes by. */
+  faces: LoadedFont[];
+  /** Extra names faces were registered under while drawing. */
+  registered: Set<string>;
   /** Parsed colour lookup tables (.cube) by asset id. */
   luts: Map<string, Lut3D>;
   warnings: string[];
@@ -267,18 +298,6 @@ function evict(): void {
     c.image.delete();
     imageCache.delete(key);
     total -= c.bytes;
-  }
-}
-
-/** Loads an asset's bytes, with an error that says which asset and how to fix it. */
-async function loadAsset(loader: AssetLoader, id: string, asset: Asset): Promise<Uint8Array> {
-  try {
-    return await loader(asset);
-  } catch (err) {
-    const reason = (err as NodeJS.ErrnoException).code === "ENOENT" ? "the file isn't there" : (err as Error).message;
-    throw new Error(
-      `Asset "${id}" (${asset.uri}) couldn't be loaded: ${reason}. Point it at the right file with asset_import (same id, replace: true), or change the layers that use it.`,
-    );
   }
 }
 
@@ -357,28 +376,20 @@ async function loadResources(ck: CanvasKit, doc: Doc, artboards: Artboard[], loa
   }
 
   const fonts = ck.TypefaceFontProvider.Make();
-  const families = new Set<string>();
-  const fontData = new Map<string, Uint8Array>();
-  for (const [id, asset] of Object.entries(doc.assets)) {
-    if (asset.kind !== "font") continue;
-    if (!asset.family) throw new Error(`Font asset ${asset.uri} needs a "family"`);
-    // A missing font shouldn't stop the render: its text falls back and the warning says why.
-    try {
-      const face = extractFace(await loadAsset(loader, id, asset), asset.face ?? 0);
-      fonts.registerFont(face, asset.family);
-      families.add(asset.family);
-      if (!fontData.has(asset.family)) fontData.set(asset.family, face);
-    } catch (err) {
-      warnings.push((err as Error).message);
-    }
-  }
+  const { fonts: faces, failed } = await loadFonts(doc, loader).catch((err: unknown) => {
+    release();
+    throw err;
+  });
+  for (const face of faces) fonts.registerFont(face.bytes, face.asset.family!);
+  // A missing font shouldn't stop the render: its text falls back and the warning says why.
+  warnings.push(...failed.map((f) => f.message));
 
   return {
     images,
     hashes,
     fonts,
-    families,
-    fontData,
+    faces,
+    registered: new Set(),
     luts,
     warnings,
     dispose() {
@@ -417,7 +428,7 @@ class Compositor {
   /** While compositing one layer: the area it and its effects can touch. Draws outside are skipped. */
   private reach: [number, number, number, number] | undefined;
   private fittedSizes = new Map<string, number>();
-  private textLines = new Map<string, TextLine[]>();
+  private textLines = new Map<string, { lines: TextLine[]; firstAscent: number; textBottom: number }>();
 
   constructor(
     private ck: CanvasKit,
@@ -461,8 +472,7 @@ class Compositor {
           }
           const fitted = this.fittedSizes.get(layer.id);
           if (fitted !== undefined) part.fontSize = fitted;
-          const lines = this.textLines.get(layer.id);
-          if (lines) part.lines = lines;
+          Object.assign(part, this.textLines.get(layer.id));
           if (layer.type === "smart") {
             const b = part.box;
             part.quad = layer.quad
@@ -1118,7 +1128,7 @@ class Compositor {
     let stops = e.reverse ? e.stops.map((st) => ({ offset: 1 - st.offset, color: st.color })).reverse() : e.stops;
     // Reflected: the gradient runs out from the middle both ways.
     if (e.style === "reflected") stops = [...stops.map((st) => ({ offset: 0.5 - st.offset / 2, color: st.color })).reverse(), ...stops.map((st) => ({ offset: 0.5 + st.offset / 2, color: st.color }))];
-    const paint = this.paint(e.style === "radial" ? { kind: "radial-gradient", stops } : { kind: "linear-gradient", angle: e.angle ?? 90, stops }, at);
+    const paint = this.paint(e.style === "radial" ? { kind: "radial-gradient", stops } : { kind: "linear-gradient", angle: gradientAngle(e), stops }, at);
     const s = this.surface();
     this.drawScaled(s.getCanvas(), (c) => c.drawRect(this.ck.XYWHRect(0, 0, this.width / this.scale, this.height / this.scale), paint));
     paint.delete();
@@ -1503,35 +1513,35 @@ class Compositor {
   private drawText(layer: TextLayer, parent: Box, canvas: Canvas): Box {
     if (layer.path) return this.drawTextOnPath(layer, parent, canvas);
     const { style } = layer;
-    if (!this.res.families.has(style.font)) {
-      this.warnings.push(`text "${layer.id}": font "${style.font}" is not loaded; add it as a font asset`);
-    }
     const isArea = layer.box?.kind !== "point";
     const area = isArea ? resolveFrame(layer.frame, parent, {}) : undefined;
     const fixedHeight = "anchor" in layer.frame ? layer.frame.h !== undefined : true;
 
     let size = style.size;
-    let para = this.paragraph(layer, size, area?.w);
+    let laid = this.layoutText(layer, size, area?.w);
     if (area && layer.box?.kind === "area" && layer.box.shrinkToFit && fixedHeight) {
       const min = layer.box.minSize ?? Math.min(8, size);
-      while (para.getHeight() > area.h && size > min) {
-        para.delete();
+      while (laid.height > area.h && size > min) {
+        laid.delete();
         size = Math.max(min, size - 1);
-        para = this.paragraph(layer, size, area.w);
+        laid = this.layoutText(layer, size, area.w);
       }
     }
-    const measured = { w: Math.ceil(para.getMaxIntrinsicWidth()), h: Math.ceil(para.getHeight()) };
+    const measured = { w: Math.ceil(laid.width), h: Math.ceil(laid.height) };
     const box = isArea
       ? resolveFrame(layer.frame, parent, fixedHeight ? {} : { h: measured.h })
       : resolveFrame(layer.frame, parent, measured);
-    if (fixedHeight && para.getHeight() > box.h + 0.5) this.warnings.push(`text "${layer.id}" overflows its box`);
+    if (fixedHeight && laid.needs > box.h + 0.5) this.warnings.push(`text "${layer.id}" overflows its box`);
+    // Point text hangs from its anchor: the left, middle or right of its box.
+    const x = isArea ? box.x : box.x + (box.w - laid.layoutWidth) * laid.hang;
 
-    this.drawScaled(canvas, (c) => c.drawParagraph(para, box.x, box.y));
-    this.textLines.set(
-      layer.id,
-      para.getLineMetrics().map((m) => ({ start: m.startIndex, end: m.endExcludingWhitespaces, left: box.x + m.left, baseline: box.y + m.baseline })),
-    );
-    para.delete();
+    this.drawScaled(canvas, (c) => laid.draw(c, x, box.y));
+    this.textLines.set(layer.id, {
+      lines: laid.lines.map((l) => ({ start: l.start, end: l.end, left: x + l.left, baseline: box.y + l.baseline })),
+      firstAscent: this.firstAscent(layer, size, "H", laid.lines[0]),
+      textBottom: box.y + laid.height,
+    });
+    laid.delete();
     this.fittedSizes.set(layer.id, size);
     return box;
   }
@@ -1548,11 +1558,11 @@ class Compositor {
     path.offset(box.x, box.y);
     const contours = new ck.ContourMeasureIter(path, false, 1);
     const contour = contours.next();
-    const runs = layer.runs ?? [{ text: layer.content }];
+    const runs = displayRuns(layer) ?? [{ text: layer.content }];
     // Measure every character with its own run's font and size.
     const glyphs: Array<{ id: number; width: number; font: Font; fill: GessoPaint }> = [];
     for (const run of runs) {
-      const font = this.fontFor(run.font ?? layer.style.font, run.size ?? layer.style.size);
+      const font = this.glyphFont(layer, run.font ?? layer.style.font, run.weight ?? layer.style.weight, run.size ?? layer.style.size);
       const ids = font.getGlyphIDs(run.text);
       const widths = font.getGlyphWidths(ids);
       const tracking = ((run.tracking ?? layer.style.tracking ?? 0) / 1000) * (run.size ?? layer.style.size);
@@ -1583,57 +1593,183 @@ class Compositor {
     return box;
   }
 
-  /** A CanvasKit font for a family and size, from the loaded font files (falls back to the default face). */
-  private fontFor(family: string, size: number): Font {
+  /** The font a style means, warning once per layer when nothing loaded goes by that name. */
+  private choose(layer: TextLayer, name: string, weight: number | undefined): FontChoice | undefined {
+    const choice = fontFor(this.res.faces, name, weight);
+    const warning = !choice
+      ? `text "${layer.id}": font "${name}" is not loaded; add it as a font asset`
+      : choice.realBold
+        ? `text "${layer.id}": "${name}" at weight ${weight} is the regular thickened; the document has the real bold, so name it instead: "${choice.realBold.alias}"`
+        : undefined;
+    if (warning && !this.warnings.includes(warning)) this.warnings.push(warning);
+    return choice;
+  }
+
+  /** Paragraph text settings for a font name and weight. */
+  private textFont(layer: TextLayer, name: string, weight: number | undefined): { fontFamilies: string[]; fontStyle: FontStyle } {
     const { ck } = this;
-    let typeface = this.typefaces.get(family);
+    const choice = this.choose(layer, name, weight);
+    if (!choice || choice.own) return { fontFamilies: [name], fontStyle: { weight: { value: weight ?? 400 } as never } };
+    // Named by its file rather than by the document: registered under a name of its own, so it's this exact face.
+    const family = `gesso:${choice.font.id}`;
+    if (!this.res.registered.has(family)) {
+      this.res.registered.add(family);
+      this.res.fonts.registerFont(choice.font.bytes, family);
+    }
+    return { fontFamilies: [family], fontStyle: { weight: { value: choice.weight } as never, ...(choice.font.italic ? { slant: ck.FontSlant.Italic } : {}) } };
+  }
+
+  /** A CanvasKit font for a style, for text laid out glyph by glyph (falls back to the default face). */
+  private glyphFont(layer: TextLayer, name: string, weight: number | undefined, size: number): Font {
+    const { ck } = this;
+    const choice = this.choose(layer, name, weight);
+    const id = choice?.font.id ?? "";
+    let typeface = this.typefaces.get(id);
     if (typeface === undefined) {
-      const data = this.res.fontData.get(family);
-      typeface = data ? ck.Typeface.MakeFreeTypeFaceFromData(data.slice().buffer) : null;
-      if (!typeface) this.warnings.push(`font "${family}" is not loaded; add it as a font asset`);
-      else this.disposables.push(typeface);
-      this.typefaces.set(family, typeface);
+      typeface = choice ? ck.Typeface.MakeFreeTypeFaceFromData(choice.font.bytes.slice().buffer) : null;
+      if (typeface) this.disposables.push(typeface);
+      this.typefaces.set(id, typeface);
     }
     const font = new ck.Font(typeface, size);
     this.disposables.push(font);
     return font;
   }
 
-  private paragraph(layer: TextLayer, size: number, width: number | undefined): Paragraph {
+  /**
+   * Text laid out in lines, ready to draw. Gesso's own layout is one paragraph. With a first baseline set,
+   * the paragraph only decides the line breaks, and each line is placed on its own: the first by that
+   * setting, every next one a leading further down, as Photoshop does.
+   */
+  private layoutText(layer: TextLayer, size: number, width: number | undefined): TextLayout {
+    const { style } = layer;
+    const runs = displayRuns(layer);
+    const first = layer.box?.firstBaseline ?? "half-leading";
+    const placed = first !== "half-leading";
+    const align = style.align ?? "start";
+    const hang = align === "center" ? 0.5 : (align === "end") !== (layer.direction === "rtl") ? 1 : 0;
+    const para = this.paragraph(layer, size, runs, { leading: !placed });
+    para.layout(width ?? 1e6);
+    const natural = para.getMaxIntrinsicWidth();
+    // Aligned within its own width: point text has no box to align in.
+    const layoutWidth = width ?? (hang ? Math.ceil(natural) + 1 : 1e6);
+    if (width === undefined && hang) para.layout(layoutWidth);
+    const metrics = para.getLineMetrics();
+    if (!placed) {
+      return {
+        width: natural,
+        height: para.getHeight(),
+        needs: para.getHeight(),
+        layoutWidth,
+        hang,
+        lines: metrics.map((m, i) => ({ start: m.startIndex, end: m.endExcludingWhitespaces, left: m.left, baseline: drawnBaseline(para, i) })),
+        draw: (c, x, y) => c.drawParagraph(para, x, y),
+        delete: () => para.delete(),
+      };
+    }
+
+    const pieces: DisplayRun[] = runs ?? [{ text: layer.content }];
+    const k = size / style.size;
+    const slice = (from: number, to: number) => {
+      let at = 0;
+      return pieces.flatMap((run) => {
+        const [s, e] = [Math.max(from, at) - at, Math.min(to, at + run.text.length) - at];
+        at += run.text.length;
+        return s < e ? [{ ...run, text: run.text.slice(s, e) }] : [];
+      });
+    };
+    const leadingOf = (line: LineMetrics) => {
+      const on = slice(line.startIndex, Math.max(line.endIncludingNewline, line.startIndex + 1));
+      return Math.max(...(on.length ? on : pieces.slice(-1)).map((r) => r.leading ?? style.leading ?? (r.lineSize ?? r.size ?? style.size) * AUTO_LEADING)) * k;
+    };
+    let baseline = typeof first === "number" ? first : this.firstAscent(layer, size, first === "ascent" ? "d" : "H", metrics[0] && { start: metrics[0].startIndex, end: metrics[0].endExcludingWhitespaces });
+    const lines = metrics.map((m, i) => {
+      if (i) baseline += leadingOf(m);
+      return { start: m.startIndex, end: m.endExcludingWhitespaces, left: m.left, baseline };
+    });
+    const drawn = metrics.flatMap((m, i) => {
+      const on = slice(m.startIndex, m.endExcludingWhitespaces);
+      if (!on.length) return [];
+      const build = (wordSpacing = 0) => {
+        const line = this.paragraph(layer, size, on, { leading: false, single: true, wordSpacing });
+        line.layout(1e6);
+        return line;
+      };
+      let line = build();
+      const gaps = on.reduce((n, r) => n + (r.text.match(/ /g)?.length ?? 0), 0);
+      if (align === "justify" && width !== undefined && gaps && !m.isHardBreak && i < metrics.length - 1) {
+        const spare = width - line.getMaxIntrinsicWidth();
+        line.delete();
+        line = build(spare / gaps);
+      }
+      return [{ line, left: lines[i]!.left, top: lines[i]!.baseline - drawnBaseline(line, 0) }];
+    });
+    para.delete();
+    return {
+      width: natural,
+      height: baseline + (metrics.at(-1)?.descent ?? 0),
+      needs: baseline,
+      layoutWidth,
+      hang,
+      lines,
+      draw: (c, x, y) => drawn.forEach((d) => c.drawParagraph(d.line, x + d.left, y + d.top)),
+      delete: () => drawn.forEach((d) => d.line.delete()),
+    };
+  }
+
+  /** How far Photoshop sets the first baseline below the top of a text box: the tallest such letter on the first line. */
+  private firstAscent(layer: TextLayer, size: number, letter: "H" | "d", line: { start: number; end: number } | undefined): number {
+    const { style } = layer;
+    const k = size / style.size;
+    let at = 0;
+    const heights = ((displayRuns(layer) ?? [{ text: layer.content }]) as DisplayRun[]).flatMap((run) => {
+      const from = at;
+      at += run.text.length;
+      if (from > 0 && from >= Math.max(line?.end ?? 0, 1)) return [];
+      const font = fontFor(this.res.faces, run.font ?? style.font, run.weight ?? style.weight)?.font ?? this.res.faces[0];
+      return [(font ? letterHeight(this.ck, font.bytes, letter) : 0.72) * (run.lineSize ?? run.size ?? style.size) * k];
+    });
+    return Math.max(...heights);
+  }
+
+  /** `runs` as one paragraph, or the layer's content when it has none. `single` is one line drawn by itself, from its left edge. */
+  private paragraph(layer: TextLayer, size: number, runs: TextRun[] | undefined, options: { leading: boolean; single?: boolean; wordSpacing?: number }): Paragraph {
     const { ck } = this;
     const { style } = layer;
     const align = { start: ck.TextAlign.Start, center: ck.TextAlign.Center, end: ck.TextAlign.End, justify: ck.TextAlign.Justify };
     if (style.fill && typeof style.fill !== "string") {
-      this.warnings.push(`text "${layer.id}": gradient fills on text are not rendered yet; using its first colour`);
+      const warning = `text "${layer.id}": gradient fills on text are not rendered yet; using its first colour`;
+      if (!this.warnings.includes(warning)) this.warnings.push(warning);
     }
     const fill = style.fill === undefined ? "#000000" : paintColor(style.fill);
+    const spacing = options.wordSpacing ? { wordSpacing: options.wordSpacing } : {};
+    const height = (leading: number | undefined, fontSize: number) => (options.leading && leading ? { heightMultiplier: leading / fontSize, halfLeading: true } : {});
     const paraStyle = new ck.ParagraphStyle({
-      textAlign: align[style.align ?? "start"],
+      textAlign: options.single ? ck.TextAlign.Left : align[style.align ?? "start"],
       textDirection: layer.direction === "rtl" ? ck.TextDirection.RTL : ck.TextDirection.LTR,
       textStyle: {
         color: this.color(fill),
-        fontFamilies: [style.font],
+        ...this.textFont(layer, style.font, style.weight),
         fontSize: size,
-        fontStyle: { weight: { value: style.weight ?? 400 } as never },
         letterSpacing: ((style.tracking ?? 0) / 1000) * size,
-        ...(style.leading ? { heightMultiplier: style.leading / size, halfLeading: true } : {}),
+        ...height(style.leading, size),
+        ...spacing,
       },
     });
     const builder = ck.ParagraphBuilder.MakeFromFontProvider(paraStyle, this.res.fonts);
-    if (layer.runs) {
+    if (runs) {
       // Run sizes shrink with the layer when it shrinks to fit.
       const k = size / style.size;
-      for (const run of layer.runs) {
+      for (const run of runs) {
         const runSize = (run.size ?? style.size) * k;
-        if (run.font && !this.res.families.has(run.font)) this.warnings.push(`text "${layer.id}": font "${run.font}" is not loaded; add it as a font asset`);
+        const leading = run.leading ?? style.leading;
         builder.pushStyle(
           new ck.TextStyle({
             color: this.color(run.fill ?? fill),
-            fontFamilies: [run.font ?? style.font],
+            ...this.textFont(layer, run.font ?? style.font, run.weight ?? style.weight),
             fontSize: runSize,
-            fontStyle: { weight: { value: run.weight ?? style.weight ?? 400 } as never },
             letterSpacing: ((run.tracking ?? style.tracking ?? 0) / 1000) * runSize,
-            ...(style.leading ? { heightMultiplier: (style.leading * k) / runSize, halfLeading: true } : {}),
+            ...height(leading && leading * k, runSize),
+            ...spacing,
           }),
         );
         builder.addText(run.text);
@@ -1644,7 +1780,6 @@ class Compositor {
     }
     const para = builder.build();
     builder.delete();
-    para.layout(width ?? 1e6);
     return para;
   }
 
@@ -2046,7 +2181,7 @@ class Compositor {
     const cy = box.y + box.h / 2;
     if (paint.kind === "linear-gradient") {
       // Photoshop angles: 0° runs left to right, 90° bottom to top.
-      const a = (paint.angle * Math.PI) / 180;
+      const a = (gradientAngle(paint) * Math.PI) / 180;
       const dx = Math.cos(a);
       const dy = -Math.sin(a);
       const half = (Math.abs(box.w * dx) + Math.abs(box.h * dy)) / 2;

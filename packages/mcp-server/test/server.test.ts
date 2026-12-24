@@ -122,28 +122,30 @@ describe("gesso MCP server", () => {
     await client.callTool({ name: "canvas_create", arguments: { doc } });
 
     const preview = await client.callTool({ name: "canvas_render", arguments: { doc: "promo-01", scale: 0.1 } });
-    const [label, image] = preview.content as [{ text: string }, { type: string; data: string }];
+    // The fixture asks for Inter without carrying it, so the reply opens with that.
+    const [missing, label, image] = preview.content as [{ text: string }, { text: string }, { type: string; data: string }];
+    expect(missing.text).toMatch(/^MISSING FONTS/);
     expect(JSON.stringify(preview.structuredContent)).not.toContain(image.data.slice(0, 40));
     expect(JSON.stringify(preview.structuredContent).length).toBeLessThan(1000);
     expect(label.text).toMatch(/^post-4x5 108×135/);
     expect(image.type).toBe("image");
     expect((await sharp(Buffer.from(image.data, "base64")).metadata()).width).toBe(108);
 
-    const exported = await client.callTool({ name: "canvas_export", arguments: { doc: "promo-01", outDir: "out", format: "jpeg" } });
+    const exported = await client.callTool({ name: "canvas_export", arguments: { doc: "promo-01", outDir: "out", format: "jpeg", allowMissingFonts: true } });
     expect(exported.isError).toBeFalsy();
     const manifest = JSON.parse(await readFile(join(baseDir, "out", "manifest.json"), "utf8"));
     expect(manifest).toMatchObject({ generator: expect.stringMatching(/^Gesso /), doc: "promo-01", revision: 12, format: "jpeg" });
     expect(((await sharp(join(baseDir, "out", "post-4x5.jpg")).metadata()).xmp ?? Buffer.alloc(0)).toString()).toContain("Gesso");
     expect((await sharp(join(baseDir, "out", "post-4x5.jpg")).metadata()).height).toBe(1350);
 
-    const pdf = await client.callTool({ name: "canvas_export", arguments: { doc: "promo-01", outDir: "out", format: "pdf", images: false, bleed: 3, marks: true } });
+    const pdf = await client.callTool({ name: "canvas_export", arguments: { doc: "promo-01", outDir: "out", format: "pdf", images: false, bleed: 3, marks: true, allowMissingFonts: true } });
     expect(pdf.isError).toBeFalsy();
     expect((await readFile(join(baseDir, "out", "promo-01.pdf"))).subarray(0, 5).toString()).toBe("%PDF-");
-    const svg = await client.callTool({ name: "canvas_export", arguments: { doc: "promo-01", outDir: "out", format: "svg", images: false } });
+    const svg = await client.callTool({ name: "canvas_export", arguments: { doc: "promo-01", outDir: "out", format: "svg", images: false, allowMissingFonts: true } });
     expect(svg.isError).toBeFalsy();
     expect((await readFile(join(baseDir, "out", "post-4x5.svg"), "utf8")).startsWith("<svg")).toBe(true);
 
-    const psd = await client.callTool({ name: "canvas_export", arguments: { doc: "promo-01", outDir: "out", format: "psd" } });
+    const psd = await client.callTool({ name: "canvas_export", arguments: { doc: "promo-01", outDir: "out", format: "psd", allowMissingFonts: true } });
     expect(psd.isError).toBeFalsy();
     const bytes = await readFile(join(baseDir, "out", "promo-01.psd"));
     expect(bytes.subarray(0, 4).toString()).toBe("8BPS");
@@ -283,7 +285,7 @@ describe("gesso MCP server", () => {
     doc.assets.portrait!.uri = "portrait.png";
     const client = await connect({ baseDir });
     await client.callTool({ name: "canvas_create", arguments: { doc } });
-    await client.callTool({ name: "canvas_export", arguments: { doc: "promo-01", outDir: "out", format: "psd" } });
+    await client.callTool({ name: "canvas_export", arguments: { doc: "promo-01", outDir: "out", format: "psd", allowMissingFonts: true } });
 
     const opened = await client.callTool({ name: "psd_import", arguments: { path: "out/promo-01.psd", id: "reopened" } });
     expect(opened.isError).toBeFalsy();
@@ -304,7 +306,7 @@ describe("gesso MCP server", () => {
     doc.assets.portrait!.uri = "portrait.png";
     const client = await connect({ baseDir, exportWaitMs: 0 });
     await client.callTool({ name: "canvas_create", arguments: { doc } });
-    const args = { doc: "promo-01", outDir: "out", format: "psd" };
+    const args = { doc: "promo-01", outDir: "out", format: "psd", allowMissingFonts: true };
     const first = await client.callTool({ name: "canvas_export", arguments: args });
     expect((first.content as Array<{ text: string }>)[0]!.text).toContain("Still exporting");
     let done;

@@ -50,13 +50,24 @@ export const MeshGradient = z
     }
   });
 
+/** The side of the box a gradient's first stop sits on. */
+const GradientFrom = z.enum(["top", "bottom", "left", "right"]);
+
 export const Paint = z.union([
   Color,
-  z.object({
-    kind: z.literal("linear-gradient"),
-    angle: z.number(),
-    stops: z.array(GradientStop).min(2),
-  }),
+  z
+    .object({
+      kind: z.literal("linear-gradient"),
+      /** Degrees, as in Photoshop: 0 runs left to right, 90 bottom to top, so at 90 the first stop is at the bottom. */
+      angle: z.number().optional(),
+      /** The same said as a side: "top" puts the first stop at the top. Give this or angle. */
+      from: GradientFrom.optional(),
+      stops: z.array(GradientStop).min(2),
+    })
+    .superRefine((g, ctx) => {
+      if (g.angle === undefined && g.from === undefined) ctx.addIssue({ code: "custom", message: 'a linear gradient needs "angle" (0 = left to right, 90 = bottom to top) or "from" (the side its first stop is on)', path: ["angle"] });
+      if (g.angle !== undefined && g.from !== undefined) ctx.addIssue({ code: "custom", message: 'give a gradient "angle" or "from", not both', path: ["from"] });
+    }),
   z.object({
     kind: z.literal("radial-gradient"),
     stops: z.array(GradientStop).min(2),
@@ -64,6 +75,11 @@ export const Paint = z.union([
   MeshGradient,
 ]);
 export type Paint = z.infer<typeof Paint>;
+
+/** A linear gradient's angle, whichever way its direction was given. */
+export function gradientAngle(gradient: { angle?: number | undefined; from?: z.infer<typeof GradientFrom> | undefined }, fallback = 90): number {
+  return gradient.from ? { left: 0, bottom: 90, right: 180, top: -90 }[gradient.from] : (gradient.angle ?? fallback);
+}
 
 /** A representative flat colour for a paint, where only one colour fits (text in PSD, fallbacks). */
 export function paintColor(paint: Paint): string {
@@ -440,7 +456,9 @@ export const Effect = z.discriminatedUnion("kind", [
     /** A gradient over the layer's pixels, aligned to its box. */
     kind: z.literal("gradient-overlay"),
     stops: z.array(GradientStop).min(2),
+    /** As on a gradient fill; `from` wins when both are given. */
     angle: z.number().optional(),
+    from: GradientFrom.optional(),
     style: z.enum(["linear", "radial", "reflected"]).optional(),
     /** Size of the gradient relative to the box, in % (10..150). */
     scale: z.number().min(10).max(150).optional(),
@@ -532,7 +550,11 @@ export const ShapeLayer = LayerBase.extend({
   stroke: Stroke.optional(),
 });
 
+/** Where a text box's first line sits: see TextLayer.box. */
+const FirstBaseline = z.union([z.enum(["cap-height", "ascent", "half-leading"]), z.number()]);
+
 export const TextStyle = z.object({
+  /** A font asset's family, or its PostScript name, full name, or family with `weight`. */
   font: z.string(),
   size: z.number().positive(),
   weight: z.number().int().min(100).max(900).optional(),
@@ -540,6 +562,8 @@ export const TextStyle = z.object({
   leading: z.number().optional(),
   fill: Paint.optional(),
   align: z.enum(["start", "center", "end", "justify"]).optional(),
+  /** All Caps or Small Caps as a style: the letters in `content` stay as typed. */
+  caps: z.enum(["all", "small"]).optional(),
 });
 
 /** A stretch of text with its own styling; anything left out comes from the layer's style. */
@@ -550,6 +574,10 @@ export const TextRun = z.object({
   weight: z.number().int().min(100).max(900).optional(),
   fill: Color.optional(),
   tracking: z.number().optional(),
+  /** Each line is spaced by the largest leading on it. */
+  leading: z.number().optional(),
+  /** "none" turns the layer's caps off for this stretch. */
+  caps: z.enum(["all", "small", "none"]).optional(),
 });
 
 export const TextLayer = LayerBase.extend({
@@ -563,10 +591,16 @@ export const TextLayer = LayerBase.extend({
   path: z.object({ d: z.string(), offset: z.number().optional() }).optional(),
   /** Mixed styling: the runs' texts, joined, must equal content. */
   runs: z.array(TextRun).min(1).optional(),
+  /**
+   * `firstBaseline` says where the first line sits. "cap-height" is Photoshop's way: the baseline is the height of
+   * a capital below the top of the box, whatever the leading, and lines are spaced by exactly the leading. "ascent"
+   * is the same by the height of a "d", as Photoshop did before 2027.
+   * A number puts the baseline that many px below the top. "half-leading", the default, splits the leading above and below each line.
+   */
   box: z
     .union([
-      z.object({ kind: z.literal("point") }),
-      z.object({ kind: z.literal("area"), shrinkToFit: z.boolean().optional(), minSize: z.number().positive().optional() }),
+      z.object({ kind: z.literal("point"), firstBaseline: FirstBaseline.optional() }),
+      z.object({ kind: z.literal("area"), firstBaseline: FirstBaseline.optional(), shrinkToFit: z.boolean().optional(), minSize: z.number().positive().optional() }),
     ])
     .optional(),
   direction: z.enum(["ltr", "rtl"]).optional(),
@@ -595,6 +629,7 @@ export const SmartLayer = LayerBase.extend({
 export type ImageLayer = z.infer<typeof ImageLayer>;
 export type SmartLayer = z.infer<typeof SmartLayer>;
 export type ShapeLayer = z.infer<typeof ShapeLayer>;
+export type TextRun = z.infer<typeof TextRun>;
 export type TextLayer = z.infer<typeof TextLayer>;
 export type AdjustmentLayer = z.infer<typeof AdjustmentLayer>;
 export type GroupLayer = z.infer<typeof LayerBase> & {
