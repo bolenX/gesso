@@ -2,9 +2,9 @@
 
 Versions of `gesso-mcp`, the npm package and Claude Desktop extension. Each version's notes become its GitHub release.
 
-## Unreleased
+## 0.16.0 (2026-12-25)
 
-Agents can now work from a PSD template with Gesso's tools alone: save a design once, then make each new one from its content. Opening a PSD and exporting it again keeps its fonts, its text positions and its overlays, charts are live shapes, and every PSD is checked before it's delivered.
+Agents can now work from a PSD template with Gesso's tools alone: save a design once, then make each new one from its content. Opening a PSD and exporting it again keeps its fonts, its text positions and its overlays, charts are live shapes, and every PSD is checked before it's delivered. 0.14.0 and 0.15.0 never reached npm, so this is also the first npm release with their changes: every filter in Photoshop's Filter menu, Gesso as a plugin, and the film poster skill (see 0.14.0 and 0.15.0 in CHANGELOG.md).
 
 ### Templates, charts and checks
 
@@ -64,7 +64,9 @@ Agents can now work from a PSD template with Gesso's tools alone: save a design 
 
 ## 0.15.0 (2026-12-21)
 
-0.15.0 adds a film poster skill and makes hosted servers keep room for fonts: exported PSDs are removed after 24 hours, every PSD export says so, and a full workspace now explains itself instead of failing with a bare error. 0.14.0 never reached npm, so this is also the first npm release with 0.14.0's changes: every filter in Photoshop's Filter menu, and Gesso as a plugin (see 0.14.0 in CHANGELOG.md).
+Not published to npm: its changes first shipped in 0.16.0.
+
+0.15.0 adds a film poster skill and makes hosted servers keep room for fonts: exported PSDs are removed after 24 hours, every PSD export says so, and a full workspace now explains itself instead of failing with a bare error.
 
 - **A film poster skill** (`film-poster`): one-sheets, teasers and key art, the way a studio's designers make them. It covers the formats (US one-sheet, A1, UK quad, streaming box art, social), eight poster types and what each genre's colour, title and composition look like, the layout from the names above the title to the billing block, title treatments, and building the key art. It has checks a studio would make: the thumbnail test, reading order, title contrast and skin that survives the grade. Five recipes:
   - `one-sheet`: the type over your key art, in proportion: names, tagline, a bottom scrim, a title that shrinks to fit, the release line and a condensed billing block.
@@ -78,7 +80,7 @@ Agents can now work from a PSD template with Gesso's tools alone: save a design 
 
 ## 0.14.0 (2026-10-29)
 
-Not published to npm: its changes first shipped in 0.15.0.
+Not published to npm: its changes first shipped in 0.16.0.
 
 0.14.0 completes Photoshop's Filter menu, with 47 new filters (the whole Filter Gallery, Adaptive Wide Angle, Vanishing Point, Flame, Picture Frame, Tree, Relight and Color to Alpha), and makes Gesso a plugin for Claude, ChatGPT and Codex, Copilot and Cursor, listed in the official MCP Registry.
 
