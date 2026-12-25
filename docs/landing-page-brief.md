@@ -1,18 +1,18 @@
-# Landing page brief: Gesso 0.15.0
+# Landing page brief: Gesso 0.16.0
 
 This brief is for the session that maintains the Gesso landing page. Use it as the source of truth when you update the site's copy.
 
-**Next release (not out yet, so don't put it on the site):** agents can work from a PSD template with Gesso's tools alone. When it ships, update:
+**0.16.0 update:** agents can work from a PSD template with Gesso's tools alone. Update:
 - **Features:** templates (save a PSD once, then make new designs from its cards), seven infographic charts as live shapes, a copy check against the approved text, and a health check on every PSD before it's delivered.
 - **Numbers:** 27 tools, 34 skills and 68 recipes.
+- **What's new:** add a 0.16.0 row. 0.14.0 and 0.15.0 never reached npm, so 0.16.0 is the first install with their changes too.
+- **Filenames:** use `gesso-0.16.0.mcpb` wherever a filename shows a version.
 - **Claims to avoid:** don't say the health check proves that Photoshop will open a file. It finds the faults Gesso can see.
 
-**0.15.0 update:** Gesso has a film poster skill (32 skills, 61 recipes), and the hosted server removes exported PSDs after 24 hours. Update:
+**0.15.0 update (still applies):** Gesso has a film poster skill, and the hosted server removes exported PSDs after 24 hours. Update:
 - **Features:** add film posters to the design list: one-sheets, teasers and key art, with blockbuster and thriller grades, atmosphere and metal titles.
-- **Numbers:** 32 skills and 61 recipes.
 - **Hosted section:** say that exported PSDs are kept for 24 hours, so people download them when they're made.
-- **What's new:** add a 0.15.0 row. 0.14.0 never reached npm, so 0.15.0 is the first install with 0.14.0's changes too.
-- **Filenames:** use `gesso-0.15.0.mcpb` wherever a filename shows a version.
+- **What's new:** add a 0.15.0 row.
 
 **0.14.0 update (still applies):** Gesso now has every filter in Photoshop's Filter menu (121), and installs as a plugin. Update:
 - **Features:** the Filters group (group 1): the whole Filter Gallery, Adaptive Wide Angle, Vanishing Point, Flame, Picture Frame, Tree, Relight and Color to Alpha.
@@ -47,24 +47,24 @@ Before you start, read the current site and compare it with this brief. Keep the
 
 1. **Hero.** Keep the core promise: agents build layered images as data, and the files open in Photoshop as editable PSDs. Use the subhead to show the breadth (options below).
 2. **Features.** Replace or extend the features section with the nine groups under [Feature groups](#feature-groups). "Checking work" (group 9) is new in 0.11, and groups 3, 5, 7 and 8 have new points.
-3. **Workflows.** The workflows section covers the five photo niches, cut-outs, and design and adaptation skills (32 skills in all).
+3. **Workflows.** The workflows section covers the five photo niches, cut-outs, and design and adaptation skills (34 skills in all).
 4. **"Opens in Photoshop."** Update the live and baked lists (see [What opens live in Photoshop](#what-opens-live-in-photoshop)). Some filters, distortions and warps are now live.
-5. **Numbers.** Use the updated counts under [Numbers you can quote](#numbers-you-can-quote): 22 tools, 32 skills and 61 recipes.
-6. **Install section.** The extension is still about 62 MB. Use `gesso-0.15.0.mcpb` wherever the filename shows a version.
+5. **Numbers.** Use the updated counts under [Numbers you can quote](#numbers-you-can-quote): 27 tools, 34 skills and 68 recipes.
+6. **Install section.** The extension is still about 62 MB. Use `gesso-0.16.0.mcpb` wherever the filename shows a version.
 7. **Claims.** Remove or fix anything listed under [Claims to avoid](#claims-to-avoid). Several 0.10 caveats no longer apply: auto-align and auto-blend, Calculations, and live smart filters.
 
 ## Release facts
 
 | Fact | Value |
 | --- | --- |
-| Version | 0.15.0, the `latest` tag of `gesso-mcp` on npm |
+| Version | 0.16.0, the `latest` tag of `gesso-mcp` on npm |
 | Claude Code | `claude mcp add gesso -- npx -y gesso-mcp` |
 | Other agents | Every config runs `npx -y gesso-mcp` and needs Node 22 or later |
-| Claude Desktop extension | `gesso-0.15.0.mcpb`, about 62 MB. Nothing else to install. |
+| Claude Desktop extension | `gesso-0.16.0.mcpb`, about 62 MB. Nothing else to install. |
 | claude.ai and ChatGPT | `https://mcp.gesso.run/mcp` as a custom connector (claude.ai) or a developer-mode app with OAuth (ChatGPT). Free, no account, nothing to install. Or `npx -y gesso-mcp --tunnel` to run it on your own computer. |
 | Platforms | macOS (Apple silicon and Intel), Windows, Linux |
-| Agent tools | 22 |
-| Bundled skills | 32, with 61 recipes |
+| Agent tools | 27 |
+| Bundled skills | 34, with 68 recipes |
 | Licence | Apache-2.0, open source |
 | Repository | `github.com/bolenX/gesso`, **public**. Link to it from the hero or footer. |
 | Cost | Gesso is free. It never calls or pays for an image model: generative jobs go to the user's own connected tools. |
@@ -170,7 +170,7 @@ Image › Adjustments commands are also included: Shadows/Highlights, Desaturate
 
 **Skills that carry the craft.**
 
-The engine makes an edit possible; the bundled skills make it good. Gesso ships 32 skills that teach the agent how professionals use these tools. Each has checks for the agent to run on its result. Most have **recipes**: proven layer setups (a frequency separation, a flambient stack, a duotone, a contact shadow, see-through glass) that the agent applies in one step and then fine-tunes. All 61 recipes are tested against sample photos, with measurements, on every change to Gesso.
+The engine makes an edit possible; the bundled skills make it good. Gesso ships 34 skills that teach the agent how professionals use these tools. Each has checks for the agent to run on its result. Most have **recipes**: proven layer setups (a frequency separation, a flambient stack, a duotone, a contact shadow, see-through glass) that the agent applies in one step and then fine-tunes. All 61 recipes are tested against sample photos, with measurements, on every change to Gesso.
 
 Five of the skills cover 50 professional workflows, ten per niche:
 
@@ -305,7 +305,8 @@ If the site has a changelog or "What's new" strip:
 
 | Version | What's in it |
 | --- | --- |
-| **0.15.0** | A film poster skill: one-sheets, teasers and key art, with blockbuster and thriller grades, atmosphere and metal titles. Hosted servers remove exported PSDs after 24 hours and say so on every export, and a full workspace explains itself. The first npm release with 0.14.0's changes |
+| **0.16.0** | Templates from your own PSDs: save a design once, then make new ones from its cards with new words, photos and charts. Seven infographic charts as live shapes, a copy check against the approved text, a health check on every PSD, new live shapes and SVG import, and imported text that sits where Photoshop puts it. The first npm release with 0.14.0's and 0.15.0's changes |
+| 0.15.0 | A film poster skill: one-sheets, teasers and key art, with blockbuster and thriller grades, atmosphere and metal titles. Hosted servers remove exported PSDs after 24 hours and say so on every export, and a full workspace explains itself |
 | 0.14.0 | Every filter in Photoshop's Filter menu: the whole Filter Gallery (Artistic, Brush Strokes, Sketch in any two colours, Texture), Adaptive Wide Angle, Vanishing Point, Flame, Picture Frame, Tree, Relight and Color to Alpha, for 121 filters. The Gesso plugin for Claude, ChatGPT and Codex, Copilot and Cursor, and a listing in the official MCP Registry |
 | 0.13.0 | A masking engine for hard cut-outs: hair solved strand by strand, Smart Radius, studio-backdrop and clean-plate keys, choke and spread, and a cut-out check. A cutouts skill, including see-through glass rebuilt from blend modes. Fixes for hosted servers: download links in claude.ai, no server paths in results, open-licence fonts only |
 | 0.12.0 | claude.ai and ChatGPT, free: connect to `https://mcp.gesso.run/mcp`, or run Gesso on your own computer with `npx -y gesso-mcp --tunnel` (with a pairing code, so only you can connect). Behind it: OAuth sign-in, worker processes and abuse limits |
