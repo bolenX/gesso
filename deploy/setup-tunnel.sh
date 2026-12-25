@@ -72,12 +72,21 @@ status() {
   echo "from the internet: $(curl -s -m 10 "https://$DOMAIN/health" || echo 'no answer') (https://$DOMAIN/health)"
   for log in server tunnel; do
     echo "== last lines of $log.log"
-    tail -n 15 "$LOGS/$log.log" 2>/dev/null || echo "no log yet"
+    # The tunnel logs whole addresses, and a download, upload or workspace link opens someone's files.
+    if [ -f "$LOGS/$log.log" ]; then tail -n 15 "$LOGS/$log.log" | sed -E "s#(https?://[^/ \"]+/[a-z]+/)[^ \"]+#\1(hidden)#g"; else echo "no log yet"; fi
   done
 }
 
 [ "${1:-}" = "--uninstall" ] && { uninstall; exit 0; }
 [ "${1:-}" = "--status" ] && { status; exit 0; }
+
+# Until the services restart, whatever was running before still answers, so say so when a step fails.
+RESTARTING=""
+stopped() {
+  local code=$?
+  [ "$code" = 0 ] || [ -n "$RESTARTING" ] || printf '\n\033[31m%s\033[0m\n' "The update stopped before it finished, so nothing changed: if Gesso was running, it's still the old version. The reason is just above." >&2
+}
+trap stopped EXIT
 
 # ── 1. Node 22 or later ─────────────────────────────────────────────────────────────────────────
 have node || fail "Install Node 22 or later from https://nodejs.org, then run this again."
@@ -106,7 +115,12 @@ CLOUDFLARED="$(command -v cloudflared)"
 say "Building Gesso from $REPO"
 cd "$REPO"
 # CI=true: no questions, since this often runs without a terminal (for example from an agent).
-CI=true COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm install --frozen-lockfile
+# Node 25 and later come without corepack; npx then fetches the same pnpm version.
+if have corepack; then
+  CI=true COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm install --frozen-lockfile
+else
+  CI=true npx -y "$("$NODE" -p 'require("./package.json").packageManager')" install --frozen-lockfile
+fi
 "$NODE" packages/gesso-mcp/build.mjs
 ENTRY="$REPO/packages/gesso-mcp/dist/bin.mjs"
 
@@ -219,6 +233,7 @@ EOF
 SERVER_CMD="set -a; . '$ENV_FILE'; ${FONT_ENV}set +a; exec '$NODE' '$ENTRY' --hosted"
 TUNNEL_CMD="exec '$CLOUDFLARED' tunnel --no-autoupdate --config '$TUNNEL_CONFIG' run '$TUNNEL'"
 
+RESTARTING=yes
 if [ "$OS" = Darwin ]; then
   say "Installing the services (launchd)"
   mkdir -p "$HOME/Library/LaunchAgents"

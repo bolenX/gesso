@@ -41,6 +41,11 @@ Agents can now work from a PSD template with Gesso's tools alone: save a design 
 - **Fixed: opening a PSD lost its shapes' holes and dashes.** Parts that subtract, intersect or exclude are now followed.
 - **Fixed: adapting a design to another size** left path shapes, combined shapes, curved text and a run's own leading at their old size.
 
+### Hosting your own server
+
+- **Fixed: `deploy/setup-tunnel.sh` stopped on Node 25 and later,** which come without corepack, and left the old server running. It now fetches pnpm itself, and says so plainly when an update stops early.
+- **Fixed: `--status` showed private links** from the tunnel's log. They're hidden now.
+
 ### Opening and exporting PSDs
 
 - **New fonts work at once.** `font_list` and `psd_import` find a font as soon as it's in the workspace, without a restart.
