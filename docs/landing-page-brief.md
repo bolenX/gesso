@@ -283,9 +283,9 @@ For a section titled something like "Open it in Photoshop". Suggested copy:
 | 10 | Photoshop layer styles, plus background blur |
 | 7 | Export formats: PNG, JPEG, WebP, TIFF, PSD, SVG, PDF |
 | 25 | Filters that open in Photoshop as live smart filters |
-| 22 | Agent tools |
-| 32 | Skills |
-| 61 | Recipes, each tested against sample photos |
+| 27 | Agent tools |
+| 34 | Skills |
+| 68 | Recipes, each tested against sample photos |
 | 50 + 50 | 50 professional workflows and 50 core techniques |
 | 400% | Deepest region zoom |
 
