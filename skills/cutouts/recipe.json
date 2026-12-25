@@ -75,7 +75,7 @@
       ]
     },
     "glass-bend": {
-      "description": "Refraction for a glass made with the glass recipe: a copy of the background, bowed with a warp, at the bottom of the glass group, so lines seen through the glass no longer meet the ones outside it.",
+      "description": "Refraction for a glass made with the glass recipe: a copy of the background, bowed with a warp, at the bottom of the glass group, so lines seen through the glass no longer meet the ones outside it. The warp only moves the background up, most at the glass, so it never slides sideways.",
       "params": {
         "photo": { "type": "layer", "description": "The photo the glass recipe was applied to" },
         "background": { "type": "layer", "description": "The new background under the glass" },
@@ -91,9 +91,9 @@
           "target": "#{{photo}}-bent",
           "path": "warp",
           "value": [
-            [[0, 0], ["{{at}}", "{{= 0 - strength}}"], [1, 0]],
-            [[0, 0.5], ["{{at}}", "{{= 0.5 - strength}}"], [1, 0.5]],
-            [[0, 1], ["{{at}}", "{{= 1 - strength}}"], [1, 1]]
+            [[0, "{{= 0 - strength * max(0, 1 - abs(0 - at) * 2)}}"], [0.1, "{{= 0 - strength * max(0, 1 - abs(0.1 - at) * 2)}}"], [0.2, "{{= 0 - strength * max(0, 1 - abs(0.2 - at) * 2)}}"], [0.3, "{{= 0 - strength * max(0, 1 - abs(0.3 - at) * 2)}}"], [0.4, "{{= 0 - strength * max(0, 1 - abs(0.4 - at) * 2)}}"], [0.5, "{{= 0 - strength * max(0, 1 - abs(0.5 - at) * 2)}}"], [0.6, "{{= 0 - strength * max(0, 1 - abs(0.6 - at) * 2)}}"], [0.7, "{{= 0 - strength * max(0, 1 - abs(0.7 - at) * 2)}}"], [0.8, "{{= 0 - strength * max(0, 1 - abs(0.8 - at) * 2)}}"], [0.9, "{{= 0 - strength * max(0, 1 - abs(0.9 - at) * 2)}}"], [1, "{{= 0 - strength * max(0, 1 - abs(1 - at) * 2)}}"]],
+            [[0, "{{= 0.5 - strength * max(0, 1 - abs(0 - at) * 2)}}"], [0.1, "{{= 0.5 - strength * max(0, 1 - abs(0.1 - at) * 2)}}"], [0.2, "{{= 0.5 - strength * max(0, 1 - abs(0.2 - at) * 2)}}"], [0.3, "{{= 0.5 - strength * max(0, 1 - abs(0.3 - at) * 2)}}"], [0.4, "{{= 0.5 - strength * max(0, 1 - abs(0.4 - at) * 2)}}"], [0.5, "{{= 0.5 - strength * max(0, 1 - abs(0.5 - at) * 2)}}"], [0.6, "{{= 0.5 - strength * max(0, 1 - abs(0.6 - at) * 2)}}"], [0.7, "{{= 0.5 - strength * max(0, 1 - abs(0.7 - at) * 2)}}"], [0.8, "{{= 0.5 - strength * max(0, 1 - abs(0.8 - at) * 2)}}"], [0.9, "{{= 0.5 - strength * max(0, 1 - abs(0.9 - at) * 2)}}"], [1, "{{= 0.5 - strength * max(0, 1 - abs(1 - at) * 2)}}"]],
+            [[0, "{{= 1 - strength * max(0, 1 - abs(0 - at) * 2)}}"], [0.1, "{{= 1 - strength * max(0, 1 - abs(0.1 - at) * 2)}}"], [0.2, "{{= 1 - strength * max(0, 1 - abs(0.2 - at) * 2)}}"], [0.3, "{{= 1 - strength * max(0, 1 - abs(0.3 - at) * 2)}}"], [0.4, "{{= 1 - strength * max(0, 1 - abs(0.4 - at) * 2)}}"], [0.5, "{{= 1 - strength * max(0, 1 - abs(0.5 - at) * 2)}}"], [0.6, "{{= 1 - strength * max(0, 1 - abs(0.6 - at) * 2)}}"], [0.7, "{{= 1 - strength * max(0, 1 - abs(0.7 - at) * 2)}}"], [0.8, "{{= 1 - strength * max(0, 1 - abs(0.8 - at) * 2)}}"], [0.9, "{{= 1 - strength * max(0, 1 - abs(0.9 - at) * 2)}}"], [1, "{{= 1 - strength * max(0, 1 - abs(1 - at) * 2)}}"]]
           ]
         }
       ]

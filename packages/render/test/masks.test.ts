@@ -1,7 +1,7 @@
 import type { Doc, Layer } from "@gesso/core";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
-import { renderArtboard, writeSvg } from "../src/index.js";
+import { renderArtboard, warpSurface, writeSvg } from "../src/index.js";
 
 const px = (pixels: Uint8Array, x: number, y: number, w = 20) => Array.from(pixels.slice((y * w + x) * 4, (y * w + x) * 4 + 3));
 const rect = (id: string, fill: string, frame: Layer["frame"], extra: object = {}) => ({ id, name: id, type: "shape", shape: { kind: "rect" }, fill, frame, ...extra }) as Layer;
@@ -202,6 +202,18 @@ describe("transforms", () => {
     const at = await ink({ warp: bulge });
     expect(at(17, 5)).toBeLessThan(60);
     expect(at(17, 0)).toBeGreaterThan(200);
+  });
+
+  it("maps every point of an even warp grid back onto itself, edge spans included", () => {
+    for (const n of [2, 3, 5]) {
+      const even = Array.from({ length: n }, (_, j) => Array.from({ length: n }, (_, i) => [i / (n - 1), j / (n - 1)] as [number, number]));
+      const surface = warpSurface(even);
+      for (let v = 0; v <= 1; v += 0.05)
+        for (let u = 0; u <= 1; u += 0.05) {
+          const [x, y] = surface(u, v);
+          expect(Math.abs(x - u) + Math.abs(y - v)).toBeLessThan(1e-9);
+        }
+    }
   });
 });
 

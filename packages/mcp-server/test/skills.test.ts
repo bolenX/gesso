@@ -3,10 +3,10 @@ import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DocHistory, isConflict, Patch, select, type Doc, type Layer, type Op } from "@gesso/core";
-import { cropRendered, defaultAssetLoader, measure, renderArtboard, sampleAt, type Rendered } from "@gesso/render";
+import { cropRendered, defaultAssetLoader, measure, renderArtboard, sampleAt, warpSurface, type Rendered } from "@gesso/render";
 import { describe, expect, it } from "vitest";
 import { preflight } from "../src/preflight.js";
-import { buildOps } from "../src/recipes.js";
+import { buildOps, instantiate } from "../src/recipes.js";
 import { loadSkills, skillsRoot } from "../src/skills.js";
 import { FIXTURES, H, W } from "./fixtures/photos.js";
 
@@ -184,6 +184,35 @@ describe("skills", () => {
         if (!ok) failures.push(`${check.what}: ${check.metric} ${vb} → ${va}`);
       }
       expect(failures, `${skillName}/${file}`).toEqual([]);
+    });
+  }
+});
+
+describe("cutouts / glass-bend", () => {
+  // A warp grid says where an even grid over the box goes, so the bow has to keep every column where it
+  // was: a column moved to `at` drags the whole background sideways inside the glass.
+  const recipe = skills.find((s) => s.name === "cutouts")!.recipes!.recipes["glass-bend"]!;
+  const layer = (id: string) => ({ id, name: id, type: "image", asset: id, fit: "fill", frame: { x: 0, y: 0, w: W, h: H } }) as Layer;
+  const doc: Doc = { id: "bend", revision: 0, assets: {}, artboards: [{ id: "a", name: "A", frame: { x: 0, y: 0, w: W, h: H }, layers: [layer("wood"), layer("glass")] }] };
+
+  for (const at of [0.25, 0.5, 0.71]) {
+    it(`bows the background up at ${at} without sliding it sideways`, () => {
+      const strength = 0.04;
+      const ops = instantiate(recipe, { photo: "glass", background: "wood", at, strength }, doc);
+      const warp = ops.find((op) => op.op === "set" && op.path === "warp") as { value: Array<Array<[number, number]>> };
+      const surface = warpSurface(warp.value);
+      const shift = (u: number, v: number) => {
+        const [x, y] = surface(u, v);
+        return [x - u, y - v] as const;
+      };
+      for (let v = 0; v <= 1; v += 0.1)
+        for (let u = 0; u <= 1; u += 0.02) {
+          const [dx, dy] = shift(u, v);
+          expect(Math.abs(dx)).toBeLessThan(1e-9);
+          expect(dy).toBeLessThan(strength * 0.02);
+        }
+      expect(shift(at, 0.5)[1]).toBeLessThan(-strength * 0.8);
+      expect(Math.abs(shift(at < 0.5 ? 1 : 0, 0.5)[1])).toBeLessThan(strength * 0.02);
     });
   }
 });
