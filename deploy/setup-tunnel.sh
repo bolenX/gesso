@@ -240,6 +240,8 @@ if [ "$OS" = Darwin ]; then
 </dict></plist>
 EOF
     launchctl bootout "gui/$(id -u)/$1" 2>/dev/null || true
+    # bootout returns before launchd has let go of the service, and bootstrapping it then fails with error 5.
+    for _ in $(seq 1 50); do launchctl print "gui/$(id -u)/$1" >/dev/null 2>&1 || break; sleep 0.2; done
     launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/$1.plist"
   }
   plist run.gesso.server "$SERVER_CMD" server

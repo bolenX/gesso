@@ -2551,7 +2551,16 @@ function copyImage(ck: CanvasKit, image: Image): Image {
 export function warpSurface(grid: Array<Array<[number, number]>>): (u: number, v: number) => [number, number] {
   const rows = grid.length;
   const cols = Math.min(...grid.map((r) => r.length));
-  const pt = (r: number, c: number) => grid[Math.max(0, Math.min(rows - 1, r))]![Math.max(0, Math.min(cols - 1, c))]!;
+  // One step past the grid's edge, the splines need a point: it continues the edge in a straight line, so an
+  // even grid is exactly the identity. (Repeating the edge point instead bends every edge span.)
+  const extend = (edge: [number, number], inner: [number, number]): [number, number] => [2 * edge[0] - inner[0], 2 * edge[1] - inner[1]];
+  const pt = (r: number, c: number): [number, number] => {
+    if (r < 0) return extend(pt(0, c), pt(1, c));
+    if (r > rows - 1) return extend(pt(rows - 1, c), pt(rows - 2, c));
+    if (c < 0) return extend(pt(r, 0), pt(r, 1));
+    if (c > cols - 1) return extend(pt(r, cols - 1), pt(r, cols - 2));
+    return grid[r]![c]!;
+  };
   const cr = (p0: number, p1: number, p2: number, p3: number, t: number) =>
     0.5 * (2 * p1 + (-p0 + p2) * t + (2 * p0 - 5 * p1 + 4 * p2 - p3) * t * t + (-p0 + 3 * p1 - 3 * p2 + p3) * t * t * t);
   return (u01, v01) => {

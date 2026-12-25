@@ -24,6 +24,8 @@ Agents can now work from a PSD template with Gesso's tools alone: save a design 
 - **Fixed: a symbol placed only inside another symbol** left an unused file in the PSD.
 - **Fixed: text with letter spacing** came back up to a few pixels off when its PSD was opened again.
 - **Fixed: phone photos came in sideways.** `asset_import` turns them upright. Photos imported before stay as they are.
+- **Fixed: warps bent the edges of a layer** even with an even grid. Designs that use `warp` look slightly different: parts of the layer move by up to about 7% of its size.
+- **Fixed: `glass-bend`** slid the background sideways inside the glass. It now only bows it up.
 
 ### Typography and shapes
 
