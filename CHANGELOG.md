@@ -2,6 +2,10 @@
 
 Versions of `gesso-mcp`, the npm package and Claude Desktop extension. Each version's notes become its GitHub release.
 
+## Unreleased
+
+- **Hosted servers now remove exported PSDs after 4 hours instead of 24**, and the clean-up runs every 10 minutes instead of hourly, so a PSD goes close to its time. Every PSD export still tells the user, on the result card and through the agent, that the file will be removed in 4 hours and around what time. `GESSO_PSD_HOURS` still changes the hours.
+
 ## 0.16.0 (2026-12-25)
 
 Agents can now work from a PSD template with Gesso's tools alone: save a design once, then make each new one from its content. Opening a PSD and exporting it again keeps its fonts, its text positions and its overlays, charts are live shapes, and every PSD is checked before it's delivered. 0.14.0 and 0.15.0 never reached npm, so this is also the first npm release with their changes: every filter in Photoshop's Filter menu, Gesso as a plugin, and the film poster skill (see 0.14.0 and 0.15.0 in CHANGELOG.md).
