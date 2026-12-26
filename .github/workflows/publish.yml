@@ -10,6 +10,8 @@ name: Publish gesso-mcp
 # workflow publish.yml, no environment, and its Allowed actions must include
 # npm publish (entries made since September 2026 allow only staged publishing
 # unless it's ticked). npm says "package not found" otherwise.
+# npm only lets an account with two-factor sign-in on see or change that entry, and
+# a new entry expires unless a publish succeeds with it within 2 days.
 on:
   push:
     branches: [main]
