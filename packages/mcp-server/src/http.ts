@@ -36,7 +36,7 @@ export type HttpOptions = {
   publicUrl?: string;
   /** Hosted: delete workspaces nobody has used for this many days. */
   workspaceDays?: number;
-  /** Hosted: delete exported PSDs this many hours after they were written (default 24; 0 keeps them as long as the workspace). */
+  /** Hosted: delete exported PSDs this many hours after they were written (default 4; 0 keeps them as long as the workspace). */
   psdHours?: number;
   /** Hosted: most a workspace may hold, in MB. */
   workspaceMb?: number;
@@ -131,7 +131,7 @@ export async function startHttp(options: HttpOptions): Promise<{ server: Server;
   const maxPixels = hosted ? (options.maxMegapixels ?? 40) * 1e6 : undefined;
   const created = new Map<string, number[]>();
   const days = options.workspaceDays ?? 7;
-  const psdHours = hosted && !personal ? (options.psdHours ?? 24) : 0;
+  const psdHours = hosted && !personal ? (options.psdHours ?? 4) : 0;
 
   const origin = (req: IncomingMessage) => {
     if (publicUrl) return publicUrl.replace(/\/$/, "");
@@ -203,8 +203,8 @@ export async function startHttp(options: HttpOptions): Promise<{ server: Server;
     // Exported PSDs are the big files; past their hours they go, even from workspaces in use, so fonts and images keep their room.
     if (psdHours > 0) for (const key of await readdir(root).catch(() => [])) if (KEY.test(key)) await removeOldPsds(join(root, key), Date.now() - psdHours * 3_600_000);
   };
-  // Never on a personal server: its workspace is the user's own folder.
-  const sweeper = hosted && !personal ? setInterval(() => void cleanup(), 3_600_000).unref() : undefined;
+  // Every 10 minutes, so a PSD goes close to its hour rather than up to an hour late. Never on a personal server: its workspace is the user's own folder.
+  const sweeper = hosted && !personal ? setInterval(() => void cleanup(), 10 * 60_000).unref() : undefined;
   if (hosted && !personal) await cleanup();
 
   // A personal server's pairing code, with a pause after too many wrong tries.
