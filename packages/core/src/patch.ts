@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { Artboard, Asset } from "./schema.js";
+import { BrandContext, BrandScope } from "./blazon.js";
 import { parseSelector } from "./selector.js";
 
 // Patches are the only way to change a document. Ops are ID-addressed, never
@@ -94,7 +95,20 @@ export const DuplicateOp = z.object({
   offset: z.tuple([z.number(), z.number()]).optional(),
 });
 
-export const Op = z.union([SetOp, InsertOp, MoveOp, RemoveOp, AssetOp, ArtboardOp, ReplaceTextOp, DuplicateOp]);
+/** Associates the document with a verified brand package, or (null) disassociates it. brand_import and brand_clear make these. */
+export const BrandOp = z.object({
+  op: z.literal("brand"),
+  context: BrandContext.nullable(),
+});
+
+/** Says what brand rules should assume about an artboard (medium, background, output type, physical size); null clears it. */
+export const BrandScopeOp = z.object({
+  op: z.literal("brand-scope"),
+  artboard: z.string().min(1),
+  scope: BrandScope.nullable(),
+});
+
+export const Op = z.union([SetOp, InsertOp, MoveOp, RemoveOp, AssetOp, ArtboardOp, ReplaceTextOp, DuplicateOp, BrandOp, BrandScopeOp]);
 export type Op = z.infer<typeof Op>;
 
 export const Patch = z.object({

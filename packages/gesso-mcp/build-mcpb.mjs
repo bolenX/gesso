@@ -61,6 +61,11 @@ const tools = [
   ["skill_read", "Read a skill: the workflow, its recipes and its checks"],
   ["skill_apply", "Apply a skill's recipe as one revision: a proven layer setup filled in with your parameters"],
   ["asset_import", "Add an image, font or .cube LUT from a path, URL or data"],
+  ["brand_import", "Associate a document with a Blazon brand package (.blazon.zip), checked before anything changes"],
+  ["brand_context", "Read a document's approved logos, colours, fonts and brand rules"],
+  ["brand_validate", "Audit a document against its brand package: standard diagnostics with object ids and ready fixes"],
+  ["brand_clear", "Disassociate a document from its brand package, keeping the audit trail"],
+  ["brand_migration", "Preview what changes when a document moves to another brand revision"],
   ["gen_prepare", "Prepare an expand (one plate for all sizes), generate, fill, segment (subject, sky, skin, eyes…), cut-out or upscale job for a connected image tool"],
 ].map(([name, description]) => ({ name, description }));
 

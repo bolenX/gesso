@@ -109,6 +109,19 @@ function applyOp(doc: Doc, op: Op, selection: string[]): string[] {
       doc.artboards.splice(index, 1);
       return [];
     }
+    case "brand": {
+      if (op.context) doc.brand_context = op.context;
+      else if (!doc.brand_context) throw new PatchError("the document has no brand package to clear");
+      else delete doc.brand_context;
+      return [];
+    }
+    case "brand-scope": {
+      const artboard = doc.artboards.find((a) => a.id === op.artboard);
+      if (!artboard) throw new PatchError(`there is no artboard "${op.artboard}"`);
+      if (op.scope) artboard.brand_scope = op.scope;
+      else delete artboard.brand_scope;
+      return [];
+    }
     case "asset": {
       if (op.asset) doc.assets[op.id] = op.asset;
       else if (!(op.id in doc.assets)) throw new PatchError(`there is no asset "${op.id}" to remove`);
