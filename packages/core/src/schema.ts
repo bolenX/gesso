@@ -26,6 +26,7 @@ export type Role = z.infer<typeof Role>;
 
 export { BlendMode, Color, isStandardBlend, STANDARD_BLENDS } from "./primitives.js";
 import { BlendMode, Color } from "./primitives.js";
+import { BrandContext, BrandScope } from "./blazon.js";
 
 export const GradientStop = z.object({ offset: z.number().min(0).max(1), color: Color });
 
@@ -106,6 +107,14 @@ export const Meta = z.object({
   slot: z.string().optional(),
   /** On a photo: where its subjects are (a face, a product), as fractions of the photo's own box, for the check that text stays clear of them. */
   subjects: z.array(z.object({ name: z.string().optional(), x: z.number(), y: z.number(), w: z.number().positive(), h: z.number().positive() })).optional(),
+  /** Brand bindings (Blazon): the approved brand asset this layer shows, by its id in the brand package. */
+  brand_asset_id: z.string().optional(),
+  /** The brand colour token its flat fill (or text colour) uses. */
+  color_token_id: z.string().optional(),
+  /** The brand font token its text uses. */
+  font_token_id: z.string().optional(),
+  /** What it is for in the brand's own words (e.g. "body", "display", "primary"); matched against rule roles. */
+  semantic_role: z.string().optional(),
 });
 export type Meta = z.infer<typeof Meta>;
 
@@ -780,6 +789,8 @@ export const Artboard = z.object({
   preset: z.string().optional(),
   background: Paint.optional(),
   meta: Meta.optional(),
+  /** What brand rules should assume about this artboard: its medium, background, output type and physical size. */
+  brand_scope: BrandScope.optional(),
   layers: z.array(Layer),
 });
 export type Artboard = z.infer<typeof Artboard>;
@@ -802,6 +813,8 @@ export const Doc = z.object({
   artboards: z.array(Artboard),
   /** The template it was made from, with the profile as it was then, so the document can be checked on its own. */
   template: z.object({ name: Id, profile: TemplateProfile }).optional(),
+  /** The Blazon brand package the document is governed by, verified on import. Absent: ungoverned, as before. */
+  brand_context: BrandContext.optional(),
   unknown: z.array(OpaqueBlock).optional(),
 });
 export type Doc = z.infer<typeof Doc>;

@@ -2,6 +2,19 @@
 
 Versions of `gesso-mcp`, the npm package and Claude Desktop extension. Each version's notes become its GitHub release.
 
+## Unreleased
+
+### Brand governance (Blazon packages)
+
+Gesso can now be governed by a Blazon brand package: a portable `<brand-id>-r<revision>.blazon.zip` the user supplies. It is opt-in: documents without a package work exactly as before, and their exports say they're ungoverned. See [docs/brand-governance.md](docs/brand-governance.md).
+
+- **`brand_import`** checks a package completely before the document changes: ZIP limits (100 MB, 500 files, 25 MB a file), no absolute or `..` paths, links, duplicates or executables, SVGs without scripts or outside references, the v1 schema with its IDs, references and dates, and each asset's type and SHA-256. Verified logos become image assets the design can use. Nothing is fetched from the web.
+- **`brand_context`** gives the agent the approved logos by variant (with a layer snippet that keeps proportions and binds the logo), colour and font tokens, and the rules with their scopes.
+- **Brand bindings on layers:** `meta.brand_asset_id`, `color_token_id`, `font_token_id` and `semantic_role`; artboards take a `brand_scope` (medium, background, output type, dpi or width in mm) through the new `brand-scope` patch op.
+- **`brand_validate`** returns the standard Blazon validation result: logo variant per background, logo proportions (group transforms included, transparent padding excluded), clear space, minimum size (print only when the physical size is known), fonts and colours by role, and text contrast. Photos, gradients, masks, warps and unmapped objects are review, never a pass. Each fix comes as `canvas_patch` ops, applied only when the user asks, so template locks and undo work as usual.
+- **`canvas_export`** runs the brand audit beside its own checks. `brand_approval: true` is refused while the audit is blocked, or needs review without `brand_acknowledged_by`. Drafts always export, labelled not brand-approved, with `<document>.brand-report.json` bound to the exported bytes by SHA-256.
+- **`brand_migration`** previews another revision (rule, asset, colour and font changes, and which diagnostics would change); `brand_import` with `adopt: true` adopts it. **`brand_clear`** disassociates a package and keeps the audit trail in `.gesso/brand-audit/`.
+
 ## 0.16.0 (2026-12-25)
 
 Agents can now work from a PSD template with Gesso's tools alone: save a design once, then make each new one from its content. Opening a PSD and exporting it again keeps its fonts, its text positions and its overlays, charts are live shapes, and every PSD is checked before it's delivered. 0.14.0 and 0.15.0 never reached npm, so this is also the first npm release with their changes: every filter in Photoshop's Filter menu, Gesso as a plugin, and the film poster skill (see 0.14.0 and 0.15.0 in CHANGELOG.md).

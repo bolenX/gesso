@@ -58,6 +58,11 @@ export const TOOL_TITLES: Record<string, string> = {
   canvas_batch: "Batch export",
   canvas_align: "Auto-align",
   canvas_stack: "Auto-blend",
+  brand_import: "Import brand package",
+  brand_context: "Read brand",
+  brand_validate: "Check brand",
+  brand_clear: "Clear brand",
+  brand_migration: "Preview brand revision",
 };
 
 const READS = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const;
@@ -93,6 +98,11 @@ export const TOOL_HINTS: Record<string, { readOnlyHint: boolean; destructiveHint
   canvas_stack: CHANGES,
   canvas_export: CHANGES,
   canvas_batch: CHANGES,
+  brand_context: READS,
+  brand_validate: READS,
+  brand_migration: READS,
+  brand_import: CHANGES,
+  brand_clear: CHANGES,
   // Downloads from the web when given a URL.
   asset_import: { ...CHANGES, openWorldHint: true },
   svg_import: { ...CHANGES, openWorldHint: true },
