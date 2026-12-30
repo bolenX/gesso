@@ -115,6 +115,8 @@ export const Meta = z.object({
   font_token_id: z.string().optional(),
   /** What it is for in the brand's own words (e.g. "body", "display", "primary"); matched against rule roles. */
   semantic_role: z.string().optional(),
+  /** A brand mistake shown on purpose (a misuse example in guidelines): brand checks leave it out and say so. */
+  brand_exemplar: z.boolean().optional(),
 });
 export type Meta = z.infer<typeof Meta>;
 

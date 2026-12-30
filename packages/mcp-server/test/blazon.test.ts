@@ -17,13 +17,16 @@ import { readZip, writeZip } from "../src/blazon/zip.js";
 // Blazon brand governance: the shared conformance fixture, package and archive safety, the audit's diagnostics on a
 // two-artboard design, fixes through ordinary edits and undo, the export gate and its report, and revision upgrades.
 
-const FIXTURE = fileURLToPath(new URL("./fixtures/blazon/blazon-conformance-v1/", import.meta.url));
-const MANIFEST = fileURLToPath(new URL("./fixtures/blazon/FIXTURE.sha256", import.meta.url));
+// Blazon's shared conformance set, kept zipped exactly as Blazon published it; the demo package is read from inside it.
+const SHARED = fileURLToPath(new URL("./fixtures/blazon/blazon-conformance-1.0.0.zip", import.meta.url));
+const DEMO = "blazon-conformance/archives/burgrab-demo-r1.blazon.zip";
+const demoZip = readZip(readFileSync(SHARED), { maxTotalBytes: 50 * 1024 * 1024, maxFiles: 2000, maxFileBytes: 10 * 1024 * 1024 }).entries.find((e) => e.name === DEMO)!.bytes;
+const demoFiles = new Map(readZip(demoZip).entries.map((e) => [e.name, e.bytes]));
 const SANS = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 const fonts = existsSync(SANS);
 
 const sha = (b: Uint8Array | string) => createHash("sha256").update(b).digest("hex");
-const fixtureFile = (name: string) => readFileSync(join(FIXTURE, name));
+const fixtureFile = (name: string) => demoFiles.get(name)!;
 const LOGOS = ["logo-mono.svg", "logo-primary.svg", "logo-reversed.svg"];
 type Brand = Record<string, unknown> & { assets: Array<Record<string, unknown>>; rules: Array<Record<string, unknown>>; fonts: Array<Record<string, unknown>>; exceptions: Array<Record<string, unknown>> };
 const baseBrand = (): Brand => JSON.parse(fixtureFile("brand.json").toString("utf8"));
@@ -104,17 +107,10 @@ const logoOps = [
 const failing = (r: BrandReport) => r.diagnostics.filter((d) => d.status === "fail").map((d) => `${d.rule_id}@${d.object_id}`).sort();
 const validate = async (data: Awaited<ReturnType<typeof connect>>["data"], doc = "launch", extra: Record<string, unknown> = {}) => (await data("brand_validate", { doc, ...extra })) as BrandReport;
 
-describe("Blazon conformance fixture", () => {
-  it("ships the same bytes as the other repositories (digest manifest)", () => {
-    const manifest = readFileSync(MANIFEST, "utf8");
-    // The manifest's own digest is the one cross-repo comparison needs.
-    expect(sha(manifest)).toBe("ff910c63c40b03f7dd8d85c0bed1b23f0d920cbc3836a5dea27613fcdeeeef43");
-    for (const line of manifest.trim().split("\n")) {
-      const [digest, name] = line.split(/\s+/) as [string, string];
-      expect(sha(fixtureFile(name)), name).toBe(digest);
-    }
-    const brand = baseBrand();
-    for (const asset of brand.assets) expect(sha(fixtureFile(asset.path as string))).toBe(asset.sha256);
+describe("Blazon shared demo package", () => {
+  it("uses the shared demo package unchanged", () => {
+    expect(sha(fixtureFile("brand.json"))).toBe("f787d1078e00db5ad4d942678ee7e532467fae4d621c50549a68b8ba4c60f050");
+    for (const asset of baseBrand().assets) expect(sha(fixtureFile(asset.path as string))).toBe(asset.sha256);
   });
 
   it("parses as a valid v1 package and verifies every asset, padding excluded", async () => {
@@ -123,8 +119,9 @@ describe("Blazon conformance fixture", () => {
     if (!loaded.ok) return;
     expect(loaded.assets.map((a) => [a.id, a.trim?.w, a.trim?.h, a.trim?.width])).toEqual([
       ["logo-primary", 180, 100, 200],
-      ["logo-reversed", 180, 100, 200],
-      ["logo-mono", 180, 100, 200],
+      // The shared reversed and mono marks are cropped to the artwork; the primary keeps 10 px of padding.
+      ["logo-reversed", 180, 100, 180],
+      ["logo-mono", 180, 100, 180],
     ]);
     expect(loaded.warnings).toEqual([]);
   });
@@ -175,6 +172,10 @@ describe("brand package checks", () => {
     expect(await refused(blazonZip(undefined, [{ name: "assets/link.svg", bytes: Buffer.from("/etc/passwd"), mode: 0o120777 }]))).toBe("unsafe_archive");
     expect(await refused(blazonZip(undefined, [{ name: "assets/LOGO-PRIMARY.svg", bytes: tiny }, { name: "assets/logo-primary.SVG", bytes: tiny }]))).toBe("unsafe_archive");
     expect(await refused(blazonZip(undefined, [{ name: "assets/run.sh", bytes: tiny }]))).toBe("unsafe_archive");
+    // Anything brand.json doesn't name is refused, system files and stray assets included.
+    expect(await refused(blazonZip(undefined, [{ name: "__MACOSX/._brand.json", bytes: tiny }]))).toBe("unlisted_file");
+    expect(await refused(blazonZip(undefined, [{ name: ".DS_Store", bytes: tiny }]))).toBe("unlisted_file");
+    expect(await refused(blazonZip(undefined, [{ name: "assets/extra.svg", bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>') }]))).toBe("unlisted_file");
     expect(() => readZip(blazonZip(), { maxFiles: 2, maxFileBytes: 1e6, maxTotalBytes: 1e7 })).toThrow(/limit is 2/);
     expect(() => readZip(blazonZip(), { maxFiles: 50, maxFileBytes: 100, maxTotalBytes: 1e7 })).toThrow(/limit is 100 a file/);
     expect(await refused(Buffer.from("not a zip at all, just text"))).toBe("unsafe_archive");
@@ -219,10 +220,10 @@ describe("rule semantics", () => {
 });
 
 describe.skipIf(!fonts)("brand governance in the server", () => {
-  async function governed() {
+  async function governed(change?: (b: Brand) => void) {
     const s = await connect();
     await s.ok("canvas_create", { doc: design() });
-    const path = await s.writePackage("burgrab-demo-r1.blazon.zip", blazonZip());
+    const path = await s.writePackage("burgrab-demo-r1.blazon.zip", blazonZip(change));
     const imported = await s.data("brand_import", { doc: "launch", path });
     await s.ok("canvas_patch", { doc: "launch", baseRevision: imported.revision, ops: logoOps });
     return s;
@@ -287,7 +288,7 @@ describe.skipIf(!fonts)("brand governance in the server", () => {
     expect(report.diagnostics.find((d) => d.rule_id === "logo.variant.light" && d.object_id === "logo-dark")).toBeUndefined();
     expect(report.diagnostics.find((d) => d.rule_id === "logo.variant.light" && d.object_id === "logo-main")!.status).toBe("pass");
     // Print-only rules are not applicable to these screen artboards.
-    expect(report.diagnostics.find((d) => d.rule_id === "logo.min.print")!.status).toBe("not_applicable");
+    expect(report.diagnostics.find((d) => d.rule_id === "logo.variant.production")!.status).toBe("not_applicable");
     expect(report.diagnostics.find((d) => d.rule_id === "photo.voice")!.status).toBe("review");
     const again = await validate(s.data);
     expect(again.diagnostics).toEqual(report.diagnostics);
@@ -331,8 +332,8 @@ describe.skipIf(!fonts)("brand governance in the server", () => {
             children: [{ id: "inner", name: "Inner", type: "group", skew: [12, 0], frame: { x: 80, y: 80, w: 400, h: 240 }, children: [{ id: "logo-skewed", name: "Logo", type: "image", asset: "brand-logo-primary", fit: "fill", frame: { x: 80, y: 80, w: 200, h: 120 }, meta: { brand_asset_id: "logo-primary" } }] }],
           },
         },
-        // The padded file at its own 200×120 size: the artwork inside is exactly 1.8.
-        { op: "insert", into: "#poster-light", layer: { id: "logo-padded", name: "Logo", type: "image", asset: "brand-logo-mono", fit: "fill", frame: { x: 700, y: 80, w: 200, h: 120 }, meta: { brand_asset_id: "logo-mono" } } },
+        // The padded primary file at its own 200×120 size: the artwork inside is exactly 1.8.
+        { op: "insert", into: "#poster-light", layer: { id: "logo-padded", name: "Logo", type: "image", asset: "brand-logo-primary", fit: "fill", frame: { x: 700, y: 80, w: 200, h: 120 }, meta: { brand_asset_id: "logo-primary" } } },
       ],
     });
     const report = await validate(s.data);
@@ -360,11 +361,12 @@ describe.skipIf(!fonts)("brand governance in the server", () => {
     const report = await validate(s.data);
     const flat = report.diagnostics.filter((d) => d.object_id === "flat-logo" && d.rule_id.startsWith("logo.variant"));
     expect(flat.map((d) => [d.rule_id, d.status])).toEqual([["logo.variant.light", "review"]]);
-    expect(flat[0]!.observed).toMatchObject({ identity: "unidentified" });
+    expect(flat[0]!.observed).toMatchObject({ asset_id: null });
     expect(report.diagnostics.find((d) => d.rule_id === "logo.aspect" && d.object_id === "flat-logo")!.status).toBe("review");
     const rubik = report.diagnostics.find((d) => d.rule_id === "font.body" && d.object_id === "rubik-body")!;
     expect(rubik.status).toBe("review");
-    expect(JSON.stringify(rubik.observed)).toMatch(/missing/);
+    // A missing font draws in a substitute, which the shared evidence calls substituted.
+    expect(rubik.observed).toMatchObject({ fonts: [{ family: "Rubik", substituted: true }] });
   });
 
   it("measures print size only when the physical size is known", async () => {
@@ -375,12 +377,14 @@ describe.skipIf(!fonts)("brand governance in the server", () => {
       { id: "flyer", name: "Flyer", frame: { x: 2600, y: 0, w: 2000, h: 3000 }, background: "#FFFFFF", brand_scope: { media: "print" }, layers: [] },
     ];
     await s.ok("canvas_create", { doc });
-    const imported = await s.data("brand_import", { doc: "launch", path: await s.writePackage("p.blazon.zip", blazonZip()) });
+    // The shared demo has no print size rule, so this test adds one.
+    const withPrint = blazonZip((b) => b.rules.push({ id: "logo.min.print", enabled: true, severity: "warning", check: "logo_min_size", scope: { media: ["print", "fabrication"] }, params: { min_width_mm: 25 }, message: "Keep the printed logo at least 25 mm wide." }));
+    const imported = await s.data("brand_import", { doc: "launch", path: await s.writePackage("p.blazon.zip", withPrint) });
     const logo = (id: string, board: string) => ({ op: "insert", into: `#${board}`, layer: { id, name: id, type: "image", asset: "brand-logo-mono", fit: "contain", frame: { x: 200, y: 200, w: 200, h: 120 }, meta: { brand_asset_id: "logo-mono" } } });
     await s.ok("canvas_patch", { doc: "launch", baseRevision: imported.revision, ops: [logo("a4-logo", "a4"), logo("flyer-logo", "flyer")] });
     const report = await validate(s.data);
-    // 180 px of artwork at 300 dpi is 15.24 mm, under 25 mm.
-    expect(report.diagnostics.find((d) => d.rule_id === "logo.min.print" && d.object_id === "a4-logo")).toMatchObject({ status: "fail", observed: { width_mm: 15.24 } });
+    // The unpadded mono mark fills the 200 px width: at 300 dpi that's 16.933 mm, under 25 mm.
+    expect(report.diagnostics.find((d) => d.rule_id === "logo.min.print" && d.object_id === "a4-logo")).toMatchObject({ status: "fail", observed: { width_mm: 16.933 } });
     expect(report.diagnostics.find((d) => d.rule_id === "logo.min.print" && d.object_id === "flyer-logo")).toMatchObject({ status: "review", observed: { physical_size: "unknown" } });
     expect(report.diagnostics.find((d) => d.rule_id === "logo.variant.production" && d.object_id === "flyer-logo")!.status).toBe("pass");
     expect(report.gesso.notes.join(" ")).toMatch(/"a4" is treated as print/);
@@ -406,7 +410,8 @@ describe.skipIf(!fonts)("brand governance in the server", () => {
   });
 
   it("checks contrast on flat colours, and colour roles with ready fixes", async () => {
-    const s = await governed();
+    // The shared demo has no colour role rule, so this test adds one.
+    const s = await governed((b) => b.rules.push({ id: "color.primary", enabled: true, severity: "warning", check: "color_role", scope: {}, params: { role: "primary", allowed_color_ids: ["grab-red"] }, message: "Primary accents use Grab Red." }));
     const revision = JSON.parse((await s.ok("canvas_list", {})).content[0]!.text!)[0].revision;
     await s.ok("canvas_patch", {
       doc: "launch",
@@ -489,12 +494,13 @@ describe.skipIf(!fonts)("brand governance in the server", () => {
       const args = json ? { json: readZip(zip).entries.find((e) => e.name === "brand.json")!.bytes.toString("utf8") } : { path: await s.writePackage("b.blazon.zip", zip) };
       await s.ok("brand_import", { doc: "launch", ...args });
       const r = await validate(s.data);
-      return [r.outcome, r.gesso.blockers.join(" ")];
+      return [r.outcome, r.gesso.blockers.join(" "), r.gesso.notes.join(" ")];
     };
-    expect(await blockersFor((b) => ((b.status = "draft"), (b.approval = null)))).toEqual(["blocked", expect.stringMatching(/draft, not approved/)]);
-    expect(await blockersFor((b) => (b.status = "retired"))).toEqual(["blocked", expect.stringMatching(/retired/)]);
-    expect(await blockersFor(() => {}, true)).toEqual(["blocked", expect.stringMatching(/plain JSON/)]);
-    expect(await blockersFor((b) => b.rules.push({ id: "logo.glow", enabled: true, severity: "warning", check: "logo_glow", scope: {}, params: {}, message: "Glow." }))).toEqual(["blocked", expect.stringMatching(/logo_glow/)]);
+    // In preview these give review at best, saying approved export will be blocked (the export gate blocks them).
+    expect(await blockersFor((b) => ((b.status = "draft"), (b.approval = null)))).toEqual(["review", "", expect.stringMatching(/draft, not approved\. Approved export will be blocked/)]);
+    expect(await blockersFor((b) => (b.status = "retired"))).toEqual(["review", "", expect.stringMatching(/retired/)]);
+    expect(await blockersFor(() => {}, true)).toEqual(["review", "", expect.stringMatching(/plain brand\.json/)]);
+    expect(await blockersFor((b) => b.rules.push({ id: "logo.glow", enabled: true, severity: "warning", check: "logo_glow", scope: {}, params: {}, message: "Glow." }))).toEqual(["blocked", expect.stringMatching(/logo\.glow/), expect.any(String)]);
   });
 
   it("previews a revision upgrade and adopts it only when asked; clearing keeps the audit trail", async () => {

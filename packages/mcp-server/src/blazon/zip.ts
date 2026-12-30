@@ -19,10 +19,8 @@ export type ZipEntry = { name: string; bytes: Buffer };
 const S_IFMT = 0o170000;
 const S_IFLNK = 0o120000;
 
-/** Entries macOS and Windows add on their own; they're skipped and reported, never extracted. */
-export const isOsJunk = (name: string) => name.startsWith("__MACOSX/") || /(^|\/)(\.DS_Store|Thumbs\.db|desktop\.ini)$/.test(name);
 
-export function readZip(zip: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIMITS): { entries: ZipEntry[]; skipped: string[] } {
+export function readZip(zip: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIMITS): { entries: ZipEntry[] } {
   const fail = (message: string): never => {
     throw new UnsafeArchiveError(message);
   };
@@ -46,7 +44,6 @@ export function readZip(zip: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIMITS): { 
   if (cdOffset + cdSize > eocd) fail("the archive's central directory is corrupt");
 
   const entries: ZipEntry[] = [];
-  const skipped: string[] = [];
   const seen = new Set<string>();
   let total = 0;
   let p = cdOffset;
@@ -72,10 +69,6 @@ export function readZip(zip: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIMITS): { 
     // Unix (3) and macOS (19) archives keep the file mode in the high 16 bits.
     if ((madeBy === 3 || madeBy === 19) && ((external >>> 16) & S_IFMT) === S_IFLNK) fail(`"${name}" is a symbolic link; brand packages can't contain links`);
     if (name.endsWith("/")) continue; // a folder
-    if (isOsJunk(name)) {
-      skipped.push(name);
-      continue;
-    }
     const key = name.normalize("NFC").toLowerCase();
     if (seen.has(key)) fail(`"${name}" appears twice in the archive`);
     seen.add(key);
@@ -101,7 +94,7 @@ export function readZip(zip: Buffer, limits: ZipLimits = DEFAULT_ZIP_LIMITS): { 
     if (bytes!.length !== size) fail(`"${name}" unpacks to ${bytes!.length} bytes but says ${size}`);
     entries.push({ name, bytes: bytes! });
   }
-  return { entries, skipped };
+  return { entries };
 }
 
 // A tiny writer, for packages Gesso hands back and for tests. Entries are stored (not compressed) in the order given.

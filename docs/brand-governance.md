@@ -17,7 +17,8 @@ unavailable, and approved export is blocked until the ZIP is imported.
 `brand_import` checks everything before the document changes, and refuses the whole package on any problem:
 
 - **The archive:** at most 100 MB unpacked, 500 files and 25 MB a file; no absolute paths, `..`, backslashes,
-  symbolic links, encrypted or duplicate entries, and nothing executable. `__MACOSX/` and `.DS_Store` are skipped.
+  symbolic links, encrypted or duplicate entries, and nothing executable. Every entry other than `brand.json` must be
+  an asset `brand.json` names: anything else (`__MACOSX/`, `.DS_Store` and stray files included) refuses the package.
 - **SVGs:** no scripts, event handlers, `<foreignObject>`, DTDs or entities, and no references outside the file.
 - **brand.json:** `schema_version` exactly `1.0.0` (others are refused with a migration message, never
   reinterpreted), every required key, unique IDs, valid references, UTC timestamps, and safe paths.
@@ -92,17 +93,25 @@ What Gesso evaluates:
 | `font_role` | the real face each text (and each styled run) draws in, against the role's approved fonts; fallbacks need `allow_fallbacks` |
 | `color_role` | flat fills and text colours tagged with the role, by RGB distance (exact by default) |
 | `text_contrast` | WCAG ratio in linear light, for flat text on a flat, opaque background |
-| `human_review` | always review: a person decides |
+| `human_review` | one review for the whole artwork: a person decides |
 | `motion_*` | not applicable to still output |
 
 Anything Gesso can't measure with confidence is **review**, never a pass: logos not bound to an approved asset
-(imported rasters), masks, perspective and warps, text on photos or gradients, missing fonts, unmapped text, and
-scopes it can't resolve. Enabled checks this version doesn't know block approved export.
+(imported rasters), masks, perspective and warps, text on photos or gradients, substituted fonts, unmapped text, and
+scopes it can't resolve. Limits are inclusive (exactly at the tolerance passes; touching the clear space passes), and a
+known photo background never matches `light` or `dark`. Every object a rule looks at gets a diagnostic, passes
+included; a rule with nothing to look at gets one `not_applicable`. Layers marked `meta.brand_exemplar: true` (a
+misuse example on purpose) are left out and listed under `gesso.excluded`.
 
-Outcome: `blocked` on a failing error rule, an unsupported enabled check, a draft or retired package, a JSON-only
-import or a changed cache; `review` on failing warnings or open reviews; `pass` only when everything passes, is not
-applicable, or has a valid exception. Exceptions come from the package, apply only to their rule, document and
-object, and keep the diagnostic (status `exception`); expired ones don't apply.
+Outcome: `blocked` on a failing error rule, an open review on an error rule, or an enabled check this version doesn't
+know; `review` on failing warnings or open reviews on warning or info rules; `pass` only when everything passes, is not
+applicable, or has a valid exception. A draft or retired package, a JSON-only import or a changed cache gives at best
+`review` while you work, with a note, and blocks approved export. Exceptions come from the package, apply only to their
+rule, document and object, and keep the diagnostic (status `exception`); expired ones don't apply.
+
+The audit works in two steps: Gesso turns the document into the artwork evidence Blazon's conformance set uses
+(pages, logos with size, shear, bounds and background, text with role, fonts and fill, shapes), and one rule engine
+(`packages/mcp-server/src/blazon/evaluate.ts`) evaluates that evidence. The shared cases run against the same engine.
 
 ## Fixing
 
@@ -135,10 +144,11 @@ colours, fonts and exceptions, and which of the document's diagnostics would new
 moves to it only through `brand_import` with `adopt: true`. `brand_clear` disassociates the package; earlier
 revisions and the audit trail (`.gesso/brand-audit/<document>.jsonl`) keep the record.
 
-## Conformance fixture
+## Conformance
 
-`packages/mcp-server/test/fixtures/blazon/blazon-conformance-v1/` is the shared synthetic package, with
-`FIXTURE.sha256` listing its digests for comparison with the copies in Blazon and Cuttlebone. Its brand and rules are
+`packages/mcp-server/test/fixtures/blazon/blazon-conformance-1.0.0.zip` is Blazon's shared conformance set, copied
+unchanged and kept zipped so its files can't drift. `blazon-conformance.test.ts` checks its manifest digest and runs
+all 82 cases (50 evaluate, 31 read, 1 round trip); the end-to-end tests use its demo package. Its brand and rules are
 a demonstration, not any real brand's policy.
 
 ## Limits of this version

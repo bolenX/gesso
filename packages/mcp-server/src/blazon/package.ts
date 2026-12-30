@@ -14,7 +14,8 @@ export type ImportProblemCode =
   | "digest_mismatch"
   | "mime_mismatch"
   | "unsafe_svg"
-  | "invalid_content";
+  | "invalid_content"
+  | "unlisted_file";
 
 export type ImportProblem = { code: ImportProblemCode; path: string; message: string };
 
@@ -125,8 +126,7 @@ export async function loadBrandPackage(input: { zip?: Buffer; json?: string }, l
   const files = new Map<string, Buffer>();
   if (input.zip) {
     try {
-      const { entries, skipped } = readZip(input.zip, limits);
-      for (const name of skipped) warnings.push({ code: "unsafe_archive", path: name, message: `skipped system file "${name}"` });
+      const { entries } = readZip(input.zip, limits);
       for (const entry of entries) {
         if (EXECUTABLE.test(entry.name)) return { ok: false, errors: [{ code: "unsafe_archive", path: entry.name, message: `"${entry.name}" looks executable; brand packages carry only brand.json and assets` }], warnings };
         files.set(entry.name, entry.bytes);
@@ -138,9 +138,6 @@ export async function loadBrandPackage(input: { zip?: Buffer; json?: string }, l
     const found = files.get("brand.json");
     if (!found) return { ok: false, errors: [{ code: "missing_brand_json", path: "brand.json", message: "the archive has no brand.json at its root" }], warnings };
     brandJson = found;
-    for (const name of files.keys()) {
-      if (name !== "brand.json" && !name.startsWith("assets/")) warnings.push({ code: "unsafe_archive", path: name, message: `"${name}" is outside assets/ and was ignored` });
-    }
   } else if (input.json !== undefined) {
     brandJson = Buffer.from(input.json, "utf8");
   } else {
@@ -208,8 +205,9 @@ export async function loadBrandPackage(input: { zip?: Buffer; json?: string }, l
       }
       assets.push({ id: asset.id, path: asset.path, mime: asset.mime, sha256: digest, bytes, ...(trim ? { trim } : {}) });
     }
+    // Only brand.json and the files it names may travel in a package; anything else (system files included) is refused.
     for (const name of files.keys()) {
-      if (name.startsWith("assets/") && !referenced.has(name)) warnings.push({ code: "invalid_reference", path: name, message: `"${name}" isn't referenced by brand.json and was ignored` });
+      if (name !== "brand.json" && !referenced.has(name)) errors.push({ code: "unlisted_file", path: name, message: `"${name}" isn't named in brand.json; a package carries only brand.json and its declared assets` });
     }
   } else if (pkg.assets.length) {
     warnings.push({ code: "missing_asset", path: "assets", message: `${pkg.assets.length} asset${pkg.assets.length === 1 ? " is" : "s are"} unavailable until the .blazon.zip with their bytes is imported; checks that need them come back as review` });
